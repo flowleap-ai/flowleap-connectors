@@ -294,7 +294,6 @@ function openalexClient(ctx: ConnectorContext) {
 	return bindAll(ctx, {
 		runNplSearch: nplSearch.runNplSearch,
 		resolveNplReference: nplResolve.resolveNplReference,
-		resolveNplOrThrow: nplResolve.resolveNplOrThrow,
 		withResolvedNpl: nplResolve.withResolvedNpl,
 	});
 }
