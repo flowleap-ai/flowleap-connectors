@@ -81,8 +81,9 @@ export type JsonSchema = z.core.JSONSchema.BaseSchema;
 /**
  * The JSON Schema a host publishes for a tool's input — what `GET /v1/tools`
  * lists, what MCP `tools/list` carries as `inputSchema`, and what the harness
- * registers. One call, so the two hosts publish the same bytes.
+ * registers. One call, so the two hosts publish the same bytes. Takes any
+ * definition with a zod `input` (the backend's registry entries too).
  */
-export function toolInputJsonSchema(definition: ToolDefinition): JsonSchema {
+export function toolInputJsonSchema(definition: Pick<ToolDefinition, 'input'>): JsonSchema {
 	return z.toJSONSchema(definition.input);
 }

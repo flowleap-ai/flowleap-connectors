@@ -16,7 +16,10 @@
  *  here too: the result and error contract, the pure utilities (publication
  *  numbers, the representative publication, XML decoding, extraction, the
  *  register hint, rasterization) and the shared plumbing (fetch with retry,
- *  the read-through cache, caller-gone abort).
+ *  the read-through cache, caller-gone abort). Since slice C2a the office
+ *  TOOLS are here as well: `officeTools()` is the list both hosts register
+ *  (./tools/), each a `ToolDefinition` whose handler runs over a
+ *  `ToolContext` holding these clients.
  *--------------------------------------------------------------------------------------------*/
 
 import { createContext, type ConnectorContext } from './context.js';
@@ -173,16 +176,8 @@ export type {
 	ParsedNplReference,
 } from './npl-resolve/index.js';
 
-// ── The tool contract (ADR 0019 C2a) ────────────────────────────────────────
-export type {
-	ToolDefinition,
-	ToolContext,
-	ToolCaller,
-	ToolAccess,
-	ToolAnnotations,
-	JsonSchema,
-} from './tools/definition.js';
-export { toolInputJsonSchema } from './tools/definition.js';
+// ── The tool contract and the office tools (ADR 0019 C2a) ───────────────────
+export * from './tools/index.js';
 
 // ── The factory ─────────────────────────────────────────────────────────────
 
