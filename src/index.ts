@@ -69,6 +69,7 @@ export {
 export {
 	cachedProviderRead,
 	mapProviderError,
+	throwProviderReadError,
 	type UnifiedErrorBody,
 	type ProviderReadFailure,
 	type ProviderReadResult,
@@ -76,6 +77,7 @@ export {
 } from './cached-provider-read.js';
 export { fetchWithRetry, parseRetryAfter, type FetchWithRetryOptions } from './fetch-with-retry.js';
 export { getCacheKey } from './cache-key.js';
+export { runWithCacheVisibility, recordCacheRead } from './cache-visibility.js';
 export { isClientGone, throwIfClientGone, abortableSleep, withClientAbort } from './client-abort.js';
 
 // ── Pure utilities ──────────────────────────────────────────────────────────
@@ -125,6 +127,17 @@ export type {
 	AcademicSourceReport,
 	AcademicSearchData,
 } from './academic-search/index.js';
+
+// ── The tool contract (ADR 0019 C2a) ────────────────────────────────────────
+export type {
+	ToolDefinition,
+	ToolContext,
+	ToolCaller,
+	ToolAccess,
+	ToolAnnotations,
+	JsonSchema,
+} from './tools/definition.js';
+export { toolInputJsonSchema } from './tools/definition.js';
 
 // ── The factory ─────────────────────────────────────────────────────────────
 
