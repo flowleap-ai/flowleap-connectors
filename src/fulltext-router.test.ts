@@ -49,6 +49,16 @@ describe('fulltext router', () => {
 
 	// B6: the disabled-vs-not_found distinction is the point of these tests, so
 	// they assert on the structured `reason` field (never message text).
+	it('names the paid get_fulltext route when the host has no US full-text source at all', async () => {
+		const bare = createContext(createFakeHost({}));
+		const res = await routed.getClaimsRouted(bare, 'US5135330A');
+		expect(res.ok).toBe(false);
+		if (res.ok) return;
+		expect(res.body.error.reason).toBe('not_configured');
+		expect(res.body.error.message).toContain('get_fulltext');
+		expect(res.body.error.paidRoute).toEqual({ tool: 'get_fulltext', docId: 'US5135330A' });
+	});
+
 	it('returns FULLTEXT_UNAVAILABLE with reason not_configured when the BigQuery source is off', async () => {
 		usFulltext.mockResolvedValue({ ok: false, reason: 'disabled' });
 		const res = await getClaimsRouted('US20260069159.A1');

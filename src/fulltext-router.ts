@@ -100,10 +100,27 @@ function notConfigured(docId: string, section: string): ProviderReadFailure {
 	);
 }
 
+/**
+ * This host has no US full-text source at all (a self-hosted harness running the
+ * office connectors on the firm's keys): US claims are a paid FlowLeap service,
+ * reached through the `get_fulltext` tool the backend serves. The message names
+ * that tool so the model takes the paid route instead of giving up on the claims,
+ * and `paidRoute` carries it as a field (ADR 0014: clients act on fields).
+ */
+function noHostSource(docId: string, section: string): ProviderReadFailure {
+	return fulltextFailure(
+		'not_configured',
+		`This host has no US full-text source. US ${section} for ${docId} are served by FlowLeap's paid tool get_fulltext; call get_fulltext (mcp__flowleap__get_fulltext in the harness) with this number.`,
+		undefined,
+		{ tool: 'get_fulltext', docId },
+	);
+}
+
 function fulltextFailure(
 	reason: FulltextUnavailableReason,
 	message: string,
 	workaround?: FulltextWorkaround,
+	paidRoute?: { tool: 'get_fulltext'; docId: string },
 ): ProviderReadFailure {
 	return {
 		ok: false,
@@ -118,6 +135,8 @@ function fulltextFailure(
 				message,
 				// Additive (ADR 0014): present on `no_source` only.
 				...(workaround ? { workaround } : {}),
+				// Additive: present only when this host has no US full-text source.
+				...(paidRoute ? { paidRoute } : {}),
 			},
 		},
 	};
@@ -275,7 +294,7 @@ export async function getClaimsRouted(
 			return { ok: true, cached: false, data: { docId: res.data.publicationNumber, lang: 'en', claims: res.data.claims } };
 		}
 		if (res.reason === 'disabled') {
-			return notConfigured(docId, 'claims');
+			return ctx.host.usFulltext === undefined ? noHostSource(docId, 'claims') : notConfigured(docId, 'claims');
 		}
 		if (res.reason === 'not_found') {
 			return notHeld(docId, 'claims');
