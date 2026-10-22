@@ -136,6 +136,12 @@ export const ErrorCodes = {
 	/** 503 — no USPTO ODP API key configured server-side and none forwarded. */
 	odp_api_key_missing: 'odp_api_key_missing',
 	/**
+	 * 503 — `read_application_document` downloaded the IFW document but no OCR
+	 * can read it: the host has no OCR capability, or its OCR has no key
+	 * (the backend without MISTRAL_API_KEY). Not retryable until the host is configured.
+	 */
+	ocr_unavailable: 'ocr_unavailable',
+	/**
 	 * 4xx/5xx passthrough — ODP reported a failure without its own code.
 	 * Carries `upstreamRequestIdentifier` when USPTO provided one.
 	 */

@@ -219,7 +219,7 @@ export async function getODPDocumentText(
 
 	const ocrCapability = ctx.host.ocr;
 	if (!ocrCapability) {
-		throw new UpstreamError(503, 'ocr_unavailable', 'OCR is not available on this host.');
+		throw new UpstreamError(503, ErrorCodes.ocr_unavailable, 'OCR is not available on this host.');
 	}
 	let ocr;
 	try {
@@ -230,7 +230,7 @@ export async function getODPDocumentText(
 	} catch (error) {
 		const message = error instanceof Error ? error.message : 'OCR failed';
 		if (message.includes('MISTRAL_API_KEY')) {
-			throw new UpstreamError(503, 'ocr_unavailable', message);
+			throw new UpstreamError(503, ErrorCodes.ocr_unavailable, message);
 		}
 		throw error;
 	}

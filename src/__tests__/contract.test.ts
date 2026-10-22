@@ -9,7 +9,7 @@
 
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { createConnectors, DataKeysRequiredError, ErrorCodes, ProviderKeyInvalidError } from '../index.js';
+import { createConnectors, DataKeysRequiredError, ErrorCodes, ProviderKeyInvalidError, UpstreamError } from '../index.js';
 import { createFakeHost, userCredentials } from './fake-host.js';
 
 const FIXED_NOW = Date.UTC(2026, 9, 22, 12, 0, 0);
@@ -160,5 +160,27 @@ describe('@flowleap/connectors over a fake host', () => {
 		expect(rejected).toBeInstanceOf(ProviderKeyInvalidError);
 		expect(rejected).toMatchObject({ provider: 'uspto', stored: true, code: ErrorCodes.patent_provider_key_invalid });
 		expect(odp).toBeDefined();
+	});
+
+	it('answers the registered ocr_unavailable code when the host has no OCR', async () => {
+		// The IFW document reader downloads through ODP, then needs the host's OCR. A host
+		// without one (or whose OCR has no key) is a 503 with a code from the closed registry.
+		expect(ErrorCodes.ocr_unavailable).toBe('ocr_unavailable');
+		const pdf = async () => new Response(Buffer.from('%PDF-1.4 fake'), { status: 200 });
+
+		const noOcr = createConnectors(createFakeHost({ fetch: pdf, now: FIXED_NOW }));
+		const missing = await noOcr.odp.getODPDocumentText('16000001', 'DOC1').catch((error) => error);
+		expect(missing).toBeInstanceOf(UpstreamError);
+		expect(missing).toMatchObject({ status: 503, code: ErrorCodes.ocr_unavailable });
+
+		const keyless = createConnectors(
+			createFakeHost({
+				fetch: pdf,
+				now: FIXED_NOW,
+				ocr: { run: async () => { throw new Error('MISTRAL_API_KEY is not set'); } },
+			}),
+		);
+		const unkeyed = await keyless.odp.getODPDocumentText('16000001', 'DOC1').catch((error) => error);
+		expect(unkeyed).toMatchObject({ status: 503, code: ErrorCodes.ocr_unavailable });
 	});
 });
