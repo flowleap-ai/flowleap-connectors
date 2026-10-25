@@ -28,7 +28,7 @@ import { registerZeroHitHint } from '../ops/register-hint.js';
 import type { LegalResponse, PriorityClaim } from '../ops/types.js';
 import { officeList, shortCoverageSentences, textOfficesOf, textSourceLabel } from '../office-coverage.js';
 import type { ToolDefinition } from './definition.js';
-import { patentDocumentReference, withDocumentReference, type DocumentReference } from './document-reference.js';
+import { patentDocumentReference, withDocumentReference } from './document-reference.js';
 import { withEvidenceAnchor } from './evidence-anchor.js';
 import { withExtendedFamilyCoverage } from './family-coverage.js';
 import { literatureTools } from './literature.js';
