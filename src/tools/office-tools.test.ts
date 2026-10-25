@@ -7,7 +7,7 @@
 
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { createConnectors, ErrorCodes, evidenceAnchor, evidenceAnchorLabel, officeTools, ToolError, toolInputJsonSchema, type ToolContext } from '../index.js';
+import { createConnectors, ErrorCodes, evidenceAnchor, evidenceAnchorLabel, evidenceSource, officeTools, ToolError, toolInputJsonSchema, type ToolContext } from '../index.js';
 import { createFakeHost } from '../__tests__/fake-host.js';
 
 const FIXED_NOW = Date.UTC(2026, 9, 22, 12, 0, 0);
@@ -140,8 +140,10 @@ describe('officeTools()', () => {
 
 /**
  * The passage tools print the evidence anchors the IDE prints (S5 D0.2): the
- * `anchor` beside each passage, and `sources` the host's ledger records
- * without parsing text. The expected anchors are what the IDE's
+ * `anchor` beside each section and each claim, and nothing else — a result does
+ * not repeat its passages; a host's ledger derives its record (`evidenceSource`)
+ * from the result's own text, `documentReference` and language, so its anchors
+ * equal the printed ones. The expected anchors are what the IDE's
  * `evidenceAnchor` answers for the same references; the label is the IDE's.
  */
 describe('evidence anchors on the passage tools', () => {
@@ -150,11 +152,10 @@ describe('evidence anchors on the passage tools', () => {
 		return (await definition.handler(definition.input.parse(args), contextOver(recordedOps().fetch))) as T;
 	};
 
-	it('get_claims: one anchor per claim, the section anchor, and the sources the IDE records', async () => {
+	it('get_claims: one anchor per claim and the section anchor at the top, no repeated text', async () => {
 		const claims = await run<{
-			docId: string; language: string; anchor?: string;
-			claims: { number: string; text: string; anchor?: string; documentReference: unknown }[];
-			sources: { anchor: string; text?: string; language?: string; retrieval: string; reference: unknown }[];
+			docId: string; language: string; anchor?: string; sources?: unknown;
+			claims: { number: string; text: string; anchor?: string; documentReference: { publicationNumber: string; section: 'claims'; claimNumber?: string } }[];
 		}>('get_claims', { patent_number: 'EP1234567B1' });
 		expect([claims.docId, claims.language, claims.anchor, claims.claims.length]).toEqual(['EP1234567B1', 'en', 'EP1234567B1:claims:en', 26]);
 		expect(claims.claims[3]).toEqual({
@@ -164,64 +165,40 @@ describe('evidence anchors on the passage tools', () => {
 			anchor: 'EP1234567B1:claims:4:en',
 		});
 		expect(evidenceAnchorLabel(claims.claims[3].anchor!)).toBe('[source anchor: EP1234567B1:claims:4:en]');
-		// The section first (every claim joined, as the IDE records it), then one source per claim.
-		expect(claims.sources).toHaveLength(27);
-		expect(claims.sources[0]).toEqual({
-			anchor: 'EP1234567B1:claims:en',
-			reference: { publicationNumber: 'EP1234567B1', section: 'claims' },
-			language: 'en',
-			text: claims.claims.map(claim => claim.text).join('\n\n'),
-			retrieval: 'returned',
-		});
-		expect(claims.sources[4]).toEqual({
-			anchor: 'EP1234567B1:claims:4:en',
-			reference: { publicationNumber: 'EP1234567B1', section: 'claims', claimNumber: '4' },
-			language: 'en',
+		// Every claim's anchor is the IDE's function over its own reference and the returned language.
+		for (const claim of claims.claims) expect(claim.anchor).toBe(evidenceAnchor(claim.documentReference, claims.language));
+		// The passages are not repeated: no `sources` field (a host's ledger builds its
+		// records from the claims themselves, and they carry the same anchors).
+		expect(claims).not.toHaveProperty('sources');
+		expect(evidenceSource(claims.claims[3].documentReference, claims.claims[3].text, claims.language)).toMatchObject({
+			anchor: claims.claims[3].anchor,
 			text: claims.claims[3].text,
 			retrieval: 'returned',
 		});
-		// Every source's anchor is the IDE's function over its own reference and language.
-		for (const source of claims.sources) {
-			expect(source.anchor).toBe(evidenceAnchor(source.reference as { publicationNumber: string; section: 'claims'; claimNumber?: string }, source.language));
-		}
 	});
 
-	it('get_description: the section anchor with the language, and the whole text as one source', async () => {
-		const description = await run<{ docId: string; description: string; language: string; anchor?: string; sources: unknown[] }>(
+	it('get_description: the section anchor with the returned language', async () => {
+		const description = await run<{ docId: string; description: string; language: string; anchor?: string; sources?: unknown }>(
 			'get_description', { patent_number: 'EP1234567B1' });
 		expect([description.docId, description.language, description.anchor]).toEqual(['EP1234567B1', 'en', 'EP1234567B1:description:en']);
 		expect(description.description).toBe('The invention relates to a filling material.\n\nThe composite has an average particle size of 20 to 50 µm.');
-		expect(description.sources).toEqual([{
-			anchor: 'EP1234567B1:description:en',
-			reference: { publicationNumber: 'EP1234567B1', section: 'description' },
-			language: 'en',
-			text: description.description,
-			retrieval: 'returned',
-		}]);
+		expect(description).not.toHaveProperty('sources');
 	});
 
-	it('get_abstract: the abstract anchor without a language, and the abstract as one source', async () => {
-		const abstract = await run<{ docId: string; lang: string | null; abstract: string; anchor?: string; sources: unknown[] }>(
+	it('get_abstract: the abstract anchor with the returned language, as the harness recorder derives it', async () => {
+		// The IDE prints no abstract anchor (it cites the abstract under the bibliography),
+		// so the harness recorder's rule is the one to match: `<pub>:abstract:<lang>`.
+		const abstract = await run<{ docId: string; lang: string | null; abstract: string; anchor?: string; sources?: unknown }>(
 			'get_abstract', { patent_number: 'EP1234567B1' });
-		expect([abstract.docId, abstract.lang, abstract.anchor]).toEqual(['EP1234567B1', 'de', 'EP1234567B1:abstract']);
+		expect([abstract.docId, abstract.lang, abstract.anchor]).toEqual(['EP1234567B1', 'de', 'EP1234567B1:abstract:de']);
 		expect(abstract.abstract).toMatch(/^\[0001\]\s+Partikuläres Kompositmaterial/);
-		expect(abstract.sources).toEqual([{
-			anchor: 'EP1234567B1:abstract',
-			reference: { publicationNumber: 'EP1234567B1', section: 'abstract' },
-			text: abstract.abstract,
-			retrieval: 'returned',
-		}]);
+		expect(abstract).not.toHaveProperty('sources');
 	});
 
-	it('get_bibliography: the bibliography anchor the IDE cites the abstract under, with the abstract as its text', async () => {
-		const biblio = await run<{ docId: string; abstract: string | null; anchor?: string; sources: unknown[]; documentReference: unknown }>(
+	it('get_bibliography: the bibliography anchor the IDE cites the abstract under, no language', async () => {
+		const biblio = await run<{ docId: string; abstract: string | null; anchor?: string; sources?: unknown; documentReference: unknown }>(
 			'get_bibliography', { patent_number: 'EP1234567B1' });
 		expect([biblio.docId, biblio.anchor, biblio.documentReference]).toEqual(['EP1234567.B1', 'EP1234567B1:bibliography', { publicationNumber: 'EP1234567B1', section: 'bibliography' }]);
-		expect(biblio.sources).toEqual([{
-			anchor: 'EP1234567B1:bibliography',
-			reference: { publicationNumber: 'EP1234567B1', section: 'bibliography' },
-			text: biblio.abstract,
-			retrieval: 'returned',
-		}]);
+		expect(biblio).not.toHaveProperty('sources');
 	});
 });

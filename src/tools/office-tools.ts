@@ -29,7 +29,7 @@ import type { LegalResponse, PriorityClaim } from '../ops/types.js';
 import { officeList, shortCoverageSentences, textOfficesOf, textSourceLabel } from '../office-coverage.js';
 import type { ToolDefinition } from './definition.js';
 import { patentDocumentReference, withDocumentReference, type DocumentReference } from './document-reference.js';
-import { evidenceAnchor, evidenceSource, type EvidenceSource } from './evidence-anchor.js';
+import { withEvidenceAnchor } from './evidence-anchor.js';
 import { withExtendedFamilyCoverage } from './family-coverage.js';
 import { literatureTools } from './literature.js';
 import { ocrTool } from './ocr-tool.js';
@@ -337,7 +337,8 @@ const definitions: ToolDefinition[] = [
 		}),
 		access: 'epoOps',
 		handler: async (input, ctx) => {
-			const read = withBibliographyEvidence(withDocumentReference(unwrapRead(await ctx.connectors.ops.getBiblio(input.patent_number))));
+			// The bibliography anchor (`PUB:bibliography`, no language) is the one a report cites the abstract under (S5 D0.2).
+			const read = withEvidenceAnchor(withDocumentReference(unwrapRead(await ctx.connectors.ops.getBiblio(input.patent_number))));
 			// The NPL lookup soft-fails per reference (lookup_failed), never failing the read.
 			const biblio = input.resolve_npl ? await ctx.connectors.openalex.withResolvedNpl(read) : read;
 			if (!input.include_designated_states) return biblio;
@@ -370,11 +371,9 @@ const definitions: ToolDefinition[] = [
 		handler: async (input, ctx) => {
 			const data = unwrapRead(await ctx.connectors.ops.getAbstract(input.patent_number));
 			// docId + abstract + the document language (add-only field, #276).
-			const result = withDocumentReference({ docId: data.docId, lang: data.lang, abstract: data.abstract }, 'abstract');
-			// The abstract is one passage under the section anchor (no language: the
-			// abstract is not language-selectable, so the IDE's abstract anchor has none).
-			const sources = result.documentReference && data.abstract ? [evidenceSource(result.documentReference, data.abstract)] : [];
-			return { ...result, ...(sources.length ? { anchor: sources[0].anchor } : {}), sources };
+			// The abstract anchor carries the returned language (`PUB:abstract:<lang>`): the IDE
+			// prints none for the abstract, so the harness recorder's rule is the one to match (S5 D0.2).
+			return withEvidenceAnchor(withDocumentReference({ docId: data.docId, lang: data.lang, abstract: data.abstract }, 'abstract'), data.lang ?? undefined);
 		},
 	}),
 	tool({
@@ -387,33 +386,19 @@ const definitions: ToolDefinition[] = [
 			// Legacy tool shape: numbered claims + total, with additive navigation targets.
 			const documentReference = patentDocumentReference(data.docId, 'claims');
 			const numberedClaims = data.numberedClaims ?? data.claims.map((text, index) => ({ number: (index + 1).toString(), text }));
-			const claims = numberedClaims.map(claim => {
-				const claimReference = documentReference ? { ...documentReference, claimNumber: claim.number } : null;
-				// One anchor per claim, the string the IDE prints beside "Claim N" (S5 D0.2).
-				return { ...claim, documentReference: claimReference, ...(claimReference ? { anchor: evidenceAnchor(claimReference, data.lang) } : {}) };
-			});
-			// The recorded sources, as the IDE records them: segmented claims win, and
-			// are recorded as the section (all claims joined) plus one source per claim;
-			// unsegmented text is the section alone, marked so a writer can refuse a
-			// claim number no one established.
-			const sources: EvidenceSource[] = [];
-			if (documentReference && claims.length > 0) {
-				sources.push(evidenceSource(documentReference, claims.map(claim => claim.text).join('\n\n'), data.lang));
-				for (const claim of claims) {
-					if (claim.documentReference) sources.push(evidenceSource(claim.documentReference, claim.text, data.lang));
-				}
-			} else if (documentReference && data.unsegmentedText) {
-				sources.push(evidenceSource(documentReference, data.unsegmentedText, data.lang, 'unsegmented'));
-			}
-			return {
-				...withDocumentReference({
-					docId: data.docId, claims, totalClaims: data.unsegmentedText ? null : claims.length, language: data.lang,
-					...(data.unsegmentedText ? { unsegmentedText: data.unsegmentedText } : {}),
-					...(data.fallback ? { fallback: data.fallback } : {}),
-				}, 'claims'),
-				...(sources.length ? { anchor: sources[0].anchor } : {}),
-				sources,
-			};
+			// One anchor per claim, the string the IDE prints beside "Claim N" (S5 D0.2);
+			// unsegmented text has the section anchor only, so no claim anchor is fabricated.
+			const claims = numberedClaims.map(claim =>
+				withEvidenceAnchor({ ...claim, documentReference: documentReference ? { ...documentReference, claimNumber: claim.number } : null }, data.lang)
+			);
+			// The section anchor at the top (`PUB:claims:<lang>`). A host's ledger records the
+			// section (every claim joined) and each claim from these fields; the result does
+			// not repeat the text.
+			return withEvidenceAnchor(withDocumentReference({
+				docId: data.docId, claims, totalClaims: data.unsegmentedText ? null : claims.length, language: data.lang,
+				...(data.unsegmentedText ? { unsegmentedText: data.unsegmentedText } : {}),
+				...(data.fallback ? { fallback: data.fallback } : {}),
+			}, 'claims'), data.lang);
 		},
 	}),
 	tool({
@@ -431,10 +416,9 @@ const definitions: ToolDefinition[] = [
 				requestedLanguage: data.requestedLanguage,
 				...(data.fallback ? { fallback: data.fallback } : {}),
 			}, 'description');
-			// The description is one passage under the section anchor: the IDE labels
-			// every line with the same anchor and records the whole text once (S5 D0.2).
-			const sources = result.documentReference && result.description ? [evidenceSource(result.documentReference, result.description, data.language)] : [];
-			return { ...result, ...(sources.length ? { anchor: sources[0].anchor } : {}), sources };
+			// The description is one passage under the section anchor (`PUB:description:<lang>`):
+			// the IDE labels every line with the same anchor (S5 D0.2).
+			return withEvidenceAnchor(result, data.language);
 		},
 	}),
 	tool({
@@ -966,21 +950,6 @@ const definitions: ToolDefinition[] = [
 	// was retired under ADR 0017 (410 endpoint_gone, the backend's tool-envelopes.ts).
 	...literatureTools,
 ];
-
-/**
- * The bibliography's own evidence (S5 D0.2): the IDE records the bibliography
- * reference as a source whose text is the abstract, under the anchor
- * `<publication>:bibliography` (no language), and prints that anchor beside
- * the abstract. Additive: the record is unchanged, `anchor` and `sources` are
- * appended; a publication without an abstract keeps a source with no text.
- */
-function withBibliographyEvidence<T extends { documentReference: DocumentReference | null; abstract?: string | null }>(
-	biblio: T
-): T & { anchor?: string; sources: EvidenceSource[] } {
-	if (!biblio.documentReference) return { ...biblio, sources: [] };
-	const source = evidenceSource(biblio.documentReference, biblio.abstract ?? undefined);
-	return { ...biblio, anchor: source.anchor, sources: [source] };
-}
 
 /**
  * The office tools, in the order the backend's catalog lists them. Both hosts

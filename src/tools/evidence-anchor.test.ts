@@ -5,7 +5,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { describe, expect, it } from 'vitest';
-import { evidenceAnchor, evidenceAnchorLabel, evidenceSource } from './evidence-anchor.js';
+import { evidenceAnchor, evidenceAnchorLabel, evidenceSource, withEvidenceAnchor } from './evidence-anchor.js';
 
 describe('evidenceAnchor()', () => {
 	it('joins publication, section, claim number and language with colons, skipping what is absent', () => {
@@ -54,5 +54,13 @@ describe('evidenceSource()', () => {
 			anchor: 'EP1234567B1:claims:ja',
 			retrieval: 'unsegmented',
 		});
+	});
+});
+
+describe('withEvidenceAnchor()', () => {
+	it('adds the anchor of the document reference, with the returned language, and nothing else', () => {
+		const document = { docId: 'EP1234567B1', documentReference: { publicationNumber: 'EP1234567B1', section: 'claims' as const } };
+		expect(withEvidenceAnchor(document, 'en')).toEqual({ ...document, anchor: 'EP1234567B1:claims:en' });
+		expect(withEvidenceAnchor({ docId: 'x', documentReference: null })).toEqual({ docId: 'x', documentReference: null });
 	});
 });

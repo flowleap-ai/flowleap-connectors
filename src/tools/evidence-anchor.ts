@@ -4,7 +4,11 @@
  *  A report writer validates every quoted passage against the session's
  *  recorded retrievals, each recorded under an anchor: the stable identity of
  *  one publication section or one claim. The model can only cite anchors it
- *  has seen, so the tools that return passages print them in their results.
+ *  has seen, so the tools that return passages print them in their results —
+ *  the `anchor` beside each section and each claim, and nothing else: the
+ *  passage itself is already the result's own text, and a host's ledger
+ *  derives its record (`evidenceSource`) from that text, the
+ *  `documentReference` and the language. A result never repeats its passages.
  *
  *  `evidenceAnchor` is a verbatim copy of the IDE's function, so both products
  *  produce the same string for the same passage:
@@ -28,9 +32,22 @@ export function evidenceAnchorLabel(anchor: string): string {
 }
 
 /**
- * One recorded passage: what a host's ledger stores under the anchor. Mirrors
- * the IDE's `PatentEvidenceSource` without its constant fields (`review`,
- * `completeness`), which the recorder adds. `text` is absent on a
+ * Add the evidence anchor of a document's reference beside it, when it has
+ * one: the identity a report cites the section (or the claim) under. The
+ * language is the one the read returned, which is what the IDE passes.
+ */
+export function withEvidenceAnchor<T extends { documentReference: DocumentReference | null }>(
+	document: T,
+	language?: string
+): T & { anchor?: string } {
+	return document.documentReference ? { ...document, anchor: evidenceAnchor(document.documentReference, language) } : document;
+}
+
+/**
+ * One recorded passage: what a HOST's ledger stores under the anchor, built
+ * by the host from a result's own text (a tool result does not carry it).
+ * Mirrors the IDE's `PatentEvidenceSource` without its constant fields
+ * (`review`, `completeness`), which the recorder adds. `text` is absent on a
  * bibliography source whose publication has no abstract, as in the IDE.
  */
 export interface EvidenceSource {

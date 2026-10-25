@@ -57,18 +57,22 @@ text tier's US arm needs the optional host capability `usFulltext`; without it
 The tools that return passages print the evidence anchors the IDE prints, so a
 report written on either host can be validated against the same recorded
 retrievals. `get_bibliography`, `get_abstract`, `get_claims` and
-`get_description` append two additive fields beside `documentReference`:
-`anchor`, the section's anchor (`<publication>:<section>[:<claim>][:<language>]`,
+`get_description` carry one additive field beside `documentReference`:
+`anchor`, the section's identity (`<publication>:<section>[:<claim>][:<language>]`,
 for example `EP1234567B1:claims:4:en`, `EP1234567B1:description:en`,
-`EP1234567B1:abstract`, `EP1234567B1:bibliography`), and `sources`, the
-passages a host's ledger records without parsing text
-(`{ anchor, reference, language?, text?, retrieval }`). Each claim of
-`get_claims` carries its own `anchor`; unsegmented claims text is one source
-marked `retrieval: 'unsegmented'`, so no claim anchor is fabricated. The
-function is `evidenceAnchor(reference, language?)`, a verbatim copy of the
-IDE's (`src/tools/evidence-anchor.ts` names the file and commit); a host that
-renders text prints `evidenceAnchorLabel(anchor)`, the IDE's
-`[source anchor: …]`. Change the IDE first, then the copy, never one alone.
+`EP1234567B1:abstract:de`, `EP1234567B1:bibliography`). Each claim of
+`get_claims` carries its own `anchor`; unsegmented claims text has the section
+anchor only, so no claim anchor is fabricated. A result never repeats its
+passages: a host's ledger derives its record from the result's own text,
+`documentReference` and language with `evidenceSource(reference, text,
+language?)`, whose anchor equals the printed one. The function is
+`evidenceAnchor(reference, language?)`, a verbatim copy of the IDE's
+(`src/tools/evidence-anchor.ts` names the file and commit); `withEvidenceAnchor`
+adds it to a document; a host that renders text prints
+`evidenceAnchorLabel(anchor)`, the IDE's `[source anchor: …]`. The abstract
+anchor carries the returned language (the IDE prints none for the abstract;
+the harness recorder's rule is the one both hosts follow). Change the IDE
+first, then the copy, never one alone.
 
 ## OCR (ADR 0019 C3a)
 
