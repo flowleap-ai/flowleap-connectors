@@ -16,8 +16,8 @@
  *  (../uspto-odp/documents.ts, through ./index.ts `resolveOcr`).
  *
  *  Failures the caller can fix are OcrInputError (with a stable `code`); a
- *  host without a Mistral key is OcrNotConfiguredError, and an invalid
- *  `baseUrl` is its subclass OcrConfigurationError; Mistral's own answers
+ *  host without a Mistral key is OcrNotConfiguredError, and a host with an
+ *  invalid `baseUrl` is OcrConfigurationError; Mistral's own answers
  *  are the package's typed errors — RateLimitError on 429, ProviderKeyInvalidError
  *  when Mistral rejects a USER-owned key (401/403), APIError for every other
  *  non-2xx. `verifyKey` is the settings-card test call: one cheap authenticated
@@ -143,11 +143,10 @@ export class OcrNotConfiguredError extends Error {
 
 /**
  * The host's Mistral credential names a `baseUrl` that is not allowed: OCR
- * cannot run here until the host's configuration is corrected. A subclass of
- * OcrNotConfiguredError, so every caller that maps "OCR is not available on
- * this host" maps this case too, with this message.
+ * cannot run here until the host's configuration is corrected. Not an
+ * OcrNotConfiguredError, so no caller reports it as a missing key.
  */
-export class OcrConfigurationError extends OcrNotConfiguredError {
+export class OcrConfigurationError extends Error {
 	constructor(message: string) {
 		super(message);
 		this.name = 'OcrConfigurationError';

@@ -409,7 +409,7 @@ describe('runOcr — the base URL from the credential', () => {
 		const bad = withMistral({ apiKey: 'k', baseUrl });
 		const error = await runOcr(bad, { url: 'https://example.com/a.pdf' }).catch((caught: unknown) => caught);
 		expect(error).toBeInstanceOf(OcrConfigurationError);
-		expect(error).toBeInstanceOf(OcrNotConfiguredError);
+		expect(error).not.toBeInstanceOf(OcrNotConfiguredError);
 		expect((error as Error).message).toContain(message);
 		expect(upstream.requests).toHaveLength(0);
 	});
