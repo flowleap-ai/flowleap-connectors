@@ -82,6 +82,15 @@ package's Mistral Document AI client (`src/ocr/`) over `host.fetch`
 (`POST https://api.mistral.ai/v1/ocr`, no SDK) and cache results for 24h in
 `host.cache`.
 
+The credential can name a `baseUrl` next to `apiKey`, for example a model
+gateway (`http://flowleap-gateway:4000`) that holds the real Mistral key. The
+OCR call and the key test then go to that base. Allowed: `https`, or `http` to
+a host name without dots; no user info, query or fragment. Any other value
+throws `OcrConfigurationError` (a subclass of `OcrNotConfiguredError`) and
+sends nothing. `verifyKey` calls the free `GET /v1/models` on Mistral's own
+API; on any other base it OCRs one 1x1 PNG page (`POST /v1/ocr`), because a
+gateway key usually allows `/v1/ocr` only.
+
 ```ts
 const { ocr } = createConnectors(host);
 const result = await ocr.runOcr({ file: base64, filename: 'office-action.pdf' });
