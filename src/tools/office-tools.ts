@@ -33,6 +33,7 @@ import { withEvidenceAnchor } from './evidence-anchor.js';
 import { withExtendedFamilyCoverage } from './family-coverage.js';
 import { literatureTools } from './literature.js';
 import { ocrTool } from './ocr-tool.js';
+import { figureImageParams, runGetPatentImage } from './patent-image.js';
 import {
 	getCitationStatsTool,
 	searchEnrichedCitationsTool,
@@ -517,7 +518,18 @@ const definitions: ToolDefinition[] = [
 			return withDocumentReference({ ...data, docId: input.patent_number, citations: data.citations.map(doc => withDocumentReference(doc)) });
 		},
 	}),
-	// get_patent_image stays with the backend: patent images are paid (ADR 0019 decision 3).
+	// ---------------------------------------------------------------- images
+	// EPO OPS images on the host's OPS key (#180); the handler body is in
+	// ./patent-image.ts (3-at-a-time page fetches, 20-page cap, render=png and
+	// fit=compact rasterization).
+	tool({
+		name: 'get_patent_image',
+		description:
+			'Drawing PAGES of a publication (EPO OPS images). Metadata by default: drawingStartPage and drawingPages, the pages to ask for. Set include_images=true to get base64-encoded page images in figures[]; pages is an integer array, e.g. [9, 10], and a page is not a figure (one page holds several figures, no figure labels). Most patents are PDF-only — set render="png" to rasterize pages to displayable PNG images. Set fit="compact" for small grayscale pages (max 1000 px long edge, PNG or JPEG) under a 60k-character base64 budget with truncated + remainingPages. Max 20 pages per call.',
+		input: patentNumberInput.extend(figureImageParams),
+		access: 'epoOps',
+		handler: async (input, ctx) => runGetPatentImage(input, ctx),
+	}),
 	tool({
 		name: 'convert_patent_number',
 		description:
