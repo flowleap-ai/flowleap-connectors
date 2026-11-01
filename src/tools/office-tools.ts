@@ -27,7 +27,8 @@ import { InvalidRangeError, parseCitationsRange } from '../ops/citations-range.j
 import { registerZeroHitHint } from '../ops/register-hint.js';
 import type { LegalResponse, PriorityClaim } from '../ops/types.js';
 import { officeList, shortCoverageSentences, textOfficesOf, textSourceLabel } from '../office-coverage.js';
-import type { ToolDefinition } from './definition.js';
+import type { ToolContext, ToolDefinition } from './definition.js';
+import { examinerBaselineTool } from './examiner-baseline.js';
 import { patentDocumentReference, withDocumentReference } from './document-reference.js';
 import { withEvidenceAnchor } from './evidence-anchor.js';
 import { withExtendedFamilyCoverage } from './family-coverage.js';
@@ -810,7 +811,10 @@ const definitions: ToolDefinition[] = [
 			return { count: results.length, patents: results };
 		},
 	}),
-	// examiner_baseline stays with the backend (#548; paid, ADR 0019 decision 3).
+	// The Examiner Baseline (#548, agent-v2 ADR 0010 decision 2): the family's
+	// citation matrix, computed from get_family, get_bibliography, get_us_grant,
+	// search_office_action_citations and get_npl_work (./examiner-baseline.ts).
+	examinerBaselineTool(runOfficeTool),
 	tool({
 		name: 'get_prosecution_timeline',
 		description:
@@ -967,6 +971,21 @@ const definitions: ToolDefinition[] = [
 	// was retired under ADR 0017 (410 endpoint_gone, the backend's tool-envelopes.ts).
 	...literatureTools,
 ];
+
+/**
+ * Run an office tool in process for a compound tool: the input passes the
+ * tool's own schema (defaults applied), then its handler runs over the same
+ * context. Never an HTTP self-call, so the reads share the caches, the keys and
+ * the error mapping of a direct call. `definitions` is read at call time,
+ * after the module has initialised.
+ */
+async function runOfficeTool(name: string, input: Record<string, unknown>, ctx: ToolContext): Promise<unknown> {
+	const definition = definitions.find((d) => d.name === name);
+	if (!definition) {
+		throw new Error(`runOfficeTool: no office tool named ${name}`);
+	}
+	return definition.handler(definition.input.parse(input), ctx);
+}
 
 /**
  * The office tools, in the order the backend's catalog lists them. Both hosts

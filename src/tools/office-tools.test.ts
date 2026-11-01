@@ -58,9 +58,9 @@ function contextOver(fetch: ReturnType<typeof recordedOps>['fetch']): ToolContex
 const byName = new Map(officeTools().map((definition) => [definition.name, definition]));
 
 describe('officeTools()', () => {
-	it('lists the 38 office tools once each, every one with its credential, title and an object schema', () => {
+	it('lists the 39 office tools once each, every one with its credential, title and an object schema', () => {
 		const tools = officeTools();
-		expect(tools).toHaveLength(38);
+		expect(tools).toHaveLength(39);
 		expect(new Set(tools.map((t) => t.name)).size).toBe(tools.length);
 		for (const definition of tools) {
 			expect(definition.description.length, definition.name).toBeGreaterThan(20);
@@ -80,7 +80,7 @@ describe('officeTools()', () => {
 			'get_transactions', 'get_assignments', 'get_foreign_priority', 'get_patent_term_adjustment', 'get_attorney',
 			'get_application_documents', 'read_application_document',
 			'search_office_action_citations', 'search_enriched_citations',
-			'get_patent_summary', 'compare_patents', 'get_prosecution_timeline', 'get_patent_term',
+			'get_patent_summary', 'compare_patents', 'examiner_baseline', 'get_prosecution_timeline', 'get_patent_term',
 			'search_uspto_portfolio_by_customer_number',
 			'ocr',
 			'get_us_grant', 'get_us_application', 'get_citation_stats', 'get_family',
