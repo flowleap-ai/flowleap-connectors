@@ -58,9 +58,9 @@ function contextOver(fetch: ReturnType<typeof recordedOps>['fetch']): ToolContex
 const byName = new Map(officeTools().map((definition) => [definition.name, definition]));
 
 describe('officeTools()', () => {
-	it('lists the 34 office tools once each, every one with its credential, title and an object schema', () => {
+	it('lists the 37 office tools once each, every one with its credential, title and an object schema', () => {
 		const tools = officeTools();
-		expect(tools).toHaveLength(34);
+		expect(tools).toHaveLength(37);
 		expect(new Set(tools.map((t) => t.name)).size).toBe(tools.length);
 		for (const definition of tools) {
 			expect(definition.description.length, definition.name).toBeGreaterThan(20);
@@ -79,10 +79,11 @@ describe('officeTools()', () => {
 			'convert_patent_number', 'get_continuity',
 			'get_transactions', 'get_assignments', 'get_foreign_priority', 'get_patent_term_adjustment', 'get_attorney',
 			'get_application_documents', 'read_application_document',
+			'search_office_action_citations', 'search_enriched_citations',
 			'get_patent_summary', 'compare_patents', 'get_prosecution_timeline', 'get_patent_term',
 			'search_uspto_portfolio_by_customer_number',
 			'ocr',
-			'get_us_grant', 'get_us_application', 'get_family',
+			'get_us_grant', 'get_us_application', 'get_citation_stats', 'get_family',
 			'search_academic', 'search_npl', 'get_npl_work',
 		]);
 	});

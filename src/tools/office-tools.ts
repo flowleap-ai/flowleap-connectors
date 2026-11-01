@@ -33,6 +33,11 @@ import { withEvidenceAnchor } from './evidence-anchor.js';
 import { withExtendedFamilyCoverage } from './family-coverage.js';
 import { literatureTools } from './literature.js';
 import { ocrTool } from './ocr-tool.js';
+import {
+	getCitationStatsTool,
+	searchEnrichedCitationsTool,
+	searchOfficeActionCitationsTool,
+} from './office-action-citations.js';
 import { detectPatentProvider } from './provider.js';
 import {
 	searchPatentsHandler,
@@ -716,10 +721,13 @@ const definitions: ToolDefinition[] = [
 			),
 	}),
 
-	// search_office_action_citations, search_enriched_citations and server_info
-	// stay with the backend: the enriched citations are paid (ADR 0019 decision 3),
-	// server_info describes the backend. reference_search was retired under ADR
-	// 0017 (the backend's tool-envelopes.ts answers 410 endpoint_gone).
+	// ---------------------------------------------------------------- citations
+	// The USPTO enriched citations (./office-action-citations.ts): a free ODP
+	// read on the host's key (#180). server_info describes the backend and
+	// stays there. reference_search was retired under ADR 0017 (the backend's
+	// tool-envelopes.ts answers 410 endpoint_gone).
+	searchOfficeActionCitationsTool,
+	searchEnrichedCitationsTool,
 
 	// ---------------------------------------------------------------- compound
 	tool({
@@ -913,11 +921,8 @@ const definitions: ToolDefinition[] = [
 	// -------------------------------------------- US lookups (PRD 0013 T06)
 	...usLookupTools,
 
-	// ------------------------------------------- INPADOC family (PRD 0013 T07)
-	// get_citation_stats, its sibling in the backend's citation-family.ts, is
-	// paid (enriched citations, ADR 0019 decision 3) and stays there. The
-	// extended family is a plain OPS read and the family-member workaround of
-	// ADR 0024 depends on it, so it is an office tool.
+	// ------------------------------- citation stats, INPADOC family (PRD 0013 T07)
+	getCitationStatsTool,
 	tool({
 		name: 'get_family',
 		annotations: { title: 'Get INPADOC extended family' },
