@@ -52,6 +52,25 @@ text tier's US arm needs the optional host capability `usFulltext`; without it
 `not_configured`. `read_application_document` and the `ocr` tool need a
 `mistral` credential (below).
 
+## Drawings, office-action citations and the Examiner Baseline (#180)
+
+Five tools read only free public APIs, so every host runs them on its own keys
+(the backend's ADR 0025): `get_patent_image` (EPO OPS images, `epoOps`),
+`search_office_action_citations`, `search_enriched_citations` and
+`get_citation_stats` (USPTO ODP enriched citations, `usptoOdp`), and
+`examiner_baseline` (`epoOps`; it also spends the ODP key and reads OpenAlex).
+The Examiner Baseline runs its sibling office tools in process over the same
+`ToolContext`, and caches its result in the host cache for 24 hours unless a
+read failed.
+
+`get_patent_image` renders PDF pages with PDFium (`@hyzyla/pdfium`, pure WASM),
+PNG through `pngjs` and JPEG through `jpeg-js`. The WASM module loads once per
+process, on the first render. `rasterizePdf(pdf, { dpi | fit: 'compact' })` and
+`rasterizePdfToPng(pdf, dpi?)` are async. A page comes back as JSON base64 in
+`figures[]`; a host that shows images to a model turns each PNG or JPEG page
+into an image block itself (the backend does this for MCP in
+`src/tools/mcp-content.ts`).
+
 ## Evidence anchors (S5 D0.2)
 
 The tools that return passages print the evidence anchors the IDE prints, so a

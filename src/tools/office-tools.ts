@@ -10,10 +10,12 @@
  *  decision 5). Handlers call the clients, never HTTP, so the two hosts share
  *  one behaviour and the backend's surfaces share one cache.
  *
- *  What stays with the backend (ADR 0019 decision 3, the paid boundary):
- *  PATSTAT, the examiner baseline, the enriched citations, patent images and
- *  the BigQuery analytics, plus server_info. OCR is an office tool since C3a:
- *  it runs on the host's own Mistral key (./ocr-tool.ts).
+ *  What stays with the backend (ADR 0019 decision 3, the paid boundary, as
+ *  the backend's ADR 0025 amends it): PATSTAT and the BigQuery analytics,
+ *  plus server_info. OCR is an office tool since C3a: it runs on the host's
+ *  own Mistral key (./ocr-tool.ts). Patent images, the US office-action
+ *  citations and the Examiner Baseline are office tools since #180: they read
+ *  only free public APIs (OPS, ODP, OpenAlex) on the host's own keys.
  *
  *  History: these entries were the backend's src/tools/registry.ts (the
  *  agent-first facade, docs/PATENT_CONNECTOR_CLI_GAP_ANALYSIS.md).
