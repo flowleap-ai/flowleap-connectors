@@ -1,7 +1,7 @@
 # @flowleap/connectors
 
-The FlowLeap patent-data office clients — EPO OPS, USPTO ODP, OpenAlex, the
-academic search (Semantic Scholar, arXiv) and Mistral OCR — and the office
+The FlowLeap patent-data office clients — EPO OPS, USPTO ODP, DPMAconnectPlus,
+OpenAlex, the academic search (Semantic Scholar, arXiv) and Mistral OCR — and the office
 tools over them, as one library with two hosts (ADR 0019): the FlowLeap
 backend and the plugin inside the harness.
 
@@ -10,7 +10,7 @@ import { createConnectors, type ConnectorHost } from '@flowleap/connectors';
 
 const host: ConnectorHost = {
   fetch: (input, init) => fetch(input, init),
-  async credentials(provider) { /* 'epoOps' | 'usptoOdp' | 'semanticScholar' | 'mistral' */ },
+  async credentials(provider) { /* 'epoOps' | 'usptoOdp' | 'semanticScholar' | 'mistral' | 'dpma' */ },
   cache: { get, set },          // optional
   logger: console,
   now: () => Date.now(),
@@ -23,6 +23,19 @@ const biblio = await ops.getBiblio('EP1234567A2');
 `src/host.ts` documents every capability. The package reads no environment and
 holds no process-wide state: the OPS token cache, the OPS throttle buckets and
 the ODP request spacing live on the instance `createConnectors` returns.
+
+## DPMAconnectPlus (`src/dpma/`)
+
+`createConnectors(host).dpma` reads public register data of DE patents and
+utility models on the host's `dpma` credential (the user name and password of
+a DPMAconnectPlus contract): `getVersion`, `searchRegister` (expert query),
+`getRegisterInfo` (one register record) and `getRegisterExtract` (a ZIP of
+the changes of a period). Each call answers `{ ok, data }` or `{ ok: false,
+error: { kind, message } }`. The service gives no letters and no due dates.
+No tool is registered over it. The backend host answers `missing` for `dpma`:
+FlowLeap has no contract on 2026-11-16. The wire shapes come from the
+official XSD and from recorded answers of a public Go client; see
+`src/dpma/__fixtures__/README.md`.
 
 ## The office tools (ADR 0019 C2a)
 
