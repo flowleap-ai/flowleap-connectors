@@ -15,6 +15,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import type { DataKeysRequiredError, ProviderKeyInvalidError } from './errors.js';
+import type { OpsDeadlineExceededError } from './ops/deadline.js';
 
 /** The providers a host holds credentials for. `mistral` is the OCR key (ADR 0019 C3a). */
 export type ConnectorProvider = 'epoOps' | 'usptoOdp' | 'semanticScholar' | 'mistral';
@@ -190,9 +191,13 @@ export interface ConnectorHost {
 	/**
 	 * Extra fields a host adds to the error envelope of a typed key error — the
 	 * backend's keys-page URL and the human next step (#516, #518). Absent or
-	 * undefined: the envelope carries `code`, `message` and `provider` only.
+	 * undefined: the envelope carries `code`, `message` and `provider` only. Also asked for a
+	 * refusal of the House keys' shared EPO quota, where the way out is the same: the
+	 * caller's own EPO key.
 	 */
-	errorDetails?(error: DataKeysRequiredError | ProviderKeyInvalidError): Record<string, unknown> | undefined;
+	errorDetails?(
+		error: DataKeysRequiredError | ProviderKeyInvalidError | OpsDeadlineExceededError,
+	): Record<string, unknown> | undefined;
 }
 
 /** The office of a provider, for events and the typed key errors. */

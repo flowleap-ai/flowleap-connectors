@@ -170,6 +170,7 @@ export function unwrapRead<T>(result: ProviderReadResult<T>): T {
 			reason ? { reason, ...(workaround ? { workaround } : {}), ...(paidRoute ? { paidRoute } : {}) } : undefined
 		);
 	}
+	throwIfUpstreamUnavailable(result);
 	if (result.status === 404) throw new ToolError(404, ErrorCodes.NOT_FOUND, message);
 	if (result.status === 429) throw new ToolError(429, ErrorCodes.RATE_LIMITED, message);
 	// A 422 is the module saying the INPUT is wrong (a malformed publication
@@ -184,6 +185,24 @@ export function unwrapRead<T>(result: ProviderReadResult<T>): T {
 		throw new ToolError(422, code, message, parameter ? { parameter, value } : undefined);
 	}
 	throw new ToolError(result.status, ErrorCodes.INTERNAL_ERROR, message);
+}
+
+/**
+ * A transient upstream refusal (`503 upstream_unavailable`) keeps its code and its back-off
+ * on the facade. Before, it fell through to `INTERNAL_ERROR` with no `retry_after`, so the
+ * client got no Retry-After header and was told the server had faulted. `retry_after` in
+ * the details becomes the Retry-After header (the facade's ToolError mapping). A refusal of
+ * the House keys' shared EPO quota also carries `shared_quota` and, when the host gives
+ * them, the keys page fields.
+ */
+function throwIfUpstreamUnavailable(result: { status: number; body: { error: Record<string, unknown> } }): void {
+	const error = result.body.error;
+	if (result.status !== 503 || error.code !== ErrorCodes.upstream_unavailable) return;
+	const details: Record<string, unknown> = {};
+	for (const field of ['service', 'retry_after', 'shared_quota', 'keysPageUrl', 'nextStep']) {
+		if (error[field] !== undefined) details[field] = error[field];
+	}
+	throw new ToolError(503, ErrorCodes.upstream_unavailable, String(error.message), details);
 }
 
 export type OdpResult<T> =
@@ -236,6 +255,7 @@ export function unwrapCachedOdp<T>(result: ProviderReadResult<T>): T {
 	) {
 		throwProviderReadError(result);
 	}
+	throwIfUpstreamUnavailable(result);
 	if (result.status === 404) throw new ToolError(404, ErrorCodes.NOT_FOUND, message);
 	if (result.status === 429) throw new ToolError(429, ErrorCodes.RATE_LIMITED, message);
 	throw new ToolError(result.status, code, message);

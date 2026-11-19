@@ -45,6 +45,7 @@ import {
 	type PatentProvider,
 } from './errors.js';
 import type { ConnectorHost } from './host.js';
+import { OpsDeadlineExceededError } from './ops/deadline.js';
 
 export { UpstreamError } from './errors.js';
 
@@ -209,9 +210,20 @@ export function mapProviderError(host: Pick<ConnectorHost, 'errorDetails'>, erro
 	// treating it as a permanent error. The message is already an HTML-free
 	// status line (the throwing code strips any upstream body).
 	if (error instanceof UpstreamUnavailableError) {
+		// a refusal of the House keys' shared EPO quota also names that quota and,
+		// through the host, where the human adds an own key. Additive fields only: the
+		// code stays `upstream_unavailable`, so a client that retries on it still does.
+		const sharedQuota =
+			error instanceof OpsDeadlineExceededError && error.sharedQuota
+				? {
+						shared_quota: { bucket: error.sharedQuota.bucket, per_minute: error.sharedQuota.perMinute },
+						...host.errorDetails?.(error),
+					}
+				: {};
 		const result = envelope(503, ErrorCodes.upstream_unavailable, error.message, {
 			service: error.service,
 			retry_after: error.retryAfter,
+			...sharedQuota,
 		});
 		if (error.retryAfter !== undefined) {
 			result.headers['Retry-After'] = String(error.retryAfter);

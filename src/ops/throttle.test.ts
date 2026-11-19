@@ -193,6 +193,40 @@ describe('per-credential scope', () => {
 	});
 });
 
+describe('shared House quota on a refusal', () => {
+	it('names the House scope\'s bucket and rate on a refusal of a keyless request', async () => {
+		const { applyThrottling, handleThrottleResponse } = await freshThrottle();
+
+		await handleThrottleResponse(ctx, SEARCH_PATH, new Headers({ 'x-throttling-control': LIVE_HEADER }));
+		for (let i = 0; i < 5; i++) {
+			await applyThrottling(ctx, SEARCH_PATH);
+		}
+		const refusal = await applyThrottling(ctx, SEARCH_PATH).catch((error) => error);
+
+		expect({ sharedQuota: refusal.sharedQuota, ownKeyHint: refusal.message.includes('own free EPO OPS key') }).toEqual({
+			sharedQuota: { bucket: 'search', perMinute: 5 },
+			ownKeyHint: true,
+		});
+	});
+
+	it('names no shared quota on a refusal of a BYOK request', async () => {
+		const { applyThrottling, handleThrottleResponse } = await freshThrottle();
+
+		const refusal = await withUserKeys(async () => {
+			await handleThrottleResponse(ctx, SEARCH_PATH, new Headers({ 'x-throttling-control': LIVE_HEADER }));
+			for (let i = 0; i < 5; i++) {
+				await applyThrottling(ctx, SEARCH_PATH);
+			}
+			return applyThrottling(ctx, SEARCH_PATH).catch((error) => error);
+		});
+
+		expect({ name: refusal.name, sharedQuota: refusal.sharedQuota }).toEqual({
+			name: 'OpsDeadlineExceededError',
+			sharedQuota: undefined,
+		});
+	});
+});
+
 describe('getThrottleSnapshot', () => {
 	it('reports the house scope: every bucket, its rate, and the backoff counted down', async () => {
 		const { getThrottleSnapshot, handleThrottleResponse } = await freshThrottle();

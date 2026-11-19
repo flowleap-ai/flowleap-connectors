@@ -109,6 +109,7 @@ export {
 	assertImposedWaitFits,
 	fitDiscretionaryDelay,
 	waitSecondsFrom,
+	type SharedOpsQuota,
 	type SleepBudget,
 	type WaitSource,
 } from './ops/deadline.js';

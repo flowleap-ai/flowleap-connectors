@@ -74,6 +74,32 @@ describe('unwrapRead', () => {
 		);
 	});
 
+	it('keeps a 503 upstream_unavailable with its back-off and shared quota under details', () => {
+		const error = caught(
+			failure(
+				{
+					code: ErrorCodes.upstream_unavailable,
+					message: 'The shared EPO OPS quota is busy',
+					service: 'EPO OPS',
+					retry_after: 12,
+					shared_quota: { bucket: 'search', per_minute: 5 },
+					keysPageUrl: 'https://www.flowleap.co/en/dashboard/keys',
+				},
+				503,
+			),
+		);
+		expect({ status: error.status, code: error.code, details: error.details }).toEqual({
+			status: 503,
+			code: ErrorCodes.upstream_unavailable,
+			details: {
+				service: 'EPO OPS',
+				retry_after: 12,
+				shared_quota: { bucket: 'search', per_minute: 5 },
+				keysPageUrl: 'https://www.flowleap.co/en/dashboard/keys',
+			},
+		});
+	});
+
 	it('returns the data of a successful read', () => {
 		const result = { ok: true, cached: false, data: { claims: [] } } as ProviderReadResult<{
 			claims: never[];
