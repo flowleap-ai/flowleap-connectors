@@ -29,6 +29,17 @@ export type SleepBudget = {
 };
 
 /**
+ * The shared quota a refused wait belongs to: the House keys' bucket that every caller
+ * without its own EPO key spends. Absent on a refusal of the caller's OWN quota.
+ */
+export type SharedOpsQuota = {
+	/** The OPS service bucket that is empty or backing off (`search`, `retrieval`, …). */
+	readonly bucket: string;
+	/** Requests per minute OPS allows that bucket right now, for all callers together. */
+	readonly perMinute: number;
+};
+
+/**
  * A wait that does not fit in the request budget.
  *
  * Extends {@link UpstreamUnavailableError} on purpose: ADR 0014's error
@@ -42,14 +53,34 @@ export class OpsDeadlineExceededError extends UpstreamUnavailableError {
 		waitSeconds: number;
 		source: WaitSource;
 		upstreamStatus?: number;
+		/** Set when the refused wait is on the House keys' shared quota. */
+		sharedQuota?: SharedOpsQuota;
 	}) {
 		super(OPS_SERVICE_NAME, {
 			retryAfter: options.waitSeconds,
 			upstreamStatus: options.upstreamStatus,
-			message: messageFor(options.source, options.waitSeconds),
+			message: options.sharedQuota
+				? sharedQuotaMessage(options.sharedQuota, options.waitSeconds)
+				: messageFor(options.source, options.waitSeconds),
 		});
 		this.name = "OpsDeadlineExceededError";
+		this.sharedQuota = options.sharedQuota;
 	}
+
+	/** The House keys' shared quota this refusal is on; undefined for the caller's own quota. */
+	readonly sharedQuota?: SharedOpsQuota;
+}
+
+/**
+ * The message of a House-quota refusal: what is shared, and the two ways out — wait, or
+ * use an own free EPO key, which has its own quota and never waits on this one.
+ */
+function sharedQuotaMessage(quota: SharedOpsQuota, waitSeconds: number): string {
+	return (
+		`The shared EPO OPS quota is busy: ${OPS_SERVICE_NAME} allows ${quota.perMinute} ${quota.bucket} requests per minute ` +
+		`for everyone who uses FlowLeap without their own EPO key. Retry the same query in ${waitSeconds} seconds, ` +
+		`or add your own free EPO OPS key: it has its own quota and never waits on this one.`
+	);
 }
 
 function messageFor(source: WaitSource, waitSeconds: number): string {
@@ -80,13 +111,15 @@ export function waitSecondsFrom(ms: number): number {
  *
  * @param retryAfterSeconds The upstream's own `Retry-After`, when it gave one;
  * otherwise the refusal reports the remaining wait, rounded up.
+ * @param sharedQuota Set when the wait is on the House keys' shared quota.
  */
 export function assertImposedWaitFits(
 	waitMs: number,
 	budget: SleepBudget,
 	source: WaitSource,
 	retryAfterSeconds?: number,
-	now: number = Date.now()
+	now: number = Date.now(),
+	sharedQuota?: SharedOpsQuota
 ): void {
 	const fits = waitMs <= budget.maxSingleSleepMs && now + waitMs <= budget.deadline;
 	if (fits) {
@@ -95,6 +128,7 @@ export function assertImposedWaitFits(
 	throw new OpsDeadlineExceededError({
 		waitSeconds: retryAfterSeconds ?? waitSecondsFrom(waitMs),
 		source,
+		sharedQuota,
 	});
 }
 

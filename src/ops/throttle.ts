@@ -320,6 +320,10 @@ export async function applyThrottling(
     maxSingleSleepMs: DEFAULT_WAIT_BUDGET_MS,
   };
   let waitedMs = 0;
+  // A refusal on the house scope is a refusal of the quota every keyless caller shares: the
+  // error says so, and the host may name the keys page. A BYOK scope is the caller's own.
+  const sharedQuota =
+    scope === HOUSE_SCOPE ? { bucket, perMinute: state.perMinute } : undefined;
 
   const backoffMs = state.backoffUntil ? state.backoffUntil - host.now() : 0;
   if (backoffMs > 0) {
@@ -329,7 +333,7 @@ export async function applyThrottling(
     // Observational: surfaces as outcome=backoff on the completion line, whether the wait
     // is served below or refused.
     host.onOutcome?.({ kind: "outcome", outcome: "backoff" });
-    assertImposedWaitFits(backoffMs, waitBudget, "throttle-backoff", undefined, host.now());
+    assertImposedWaitFits(backoffMs, waitBudget, "throttle-backoff", undefined, host.now(), sharedQuota);
     await sleep(ctx, backoffMs);
     waitedMs += backoffMs;
   }
@@ -337,7 +341,7 @@ export async function applyThrottling(
   const tokenMs = msUntilToken(state, host.now());
   if (tokenMs > 0) {
     host.onOutcome?.({ kind: "outcome", outcome: "backoff" });
-    assertImposedWaitFits(tokenMs, waitBudget, "throttle-backoff", undefined, host.now());
+    assertImposedWaitFits(tokenMs, waitBudget, "throttle-backoff", undefined, host.now(), sharedQuota);
     await sleep(ctx, tokenMs);
     waitedMs += tokenMs;
     refill(state, host.now());
