@@ -177,6 +177,9 @@ export function mapProviderError(host: Pick<ConnectorHost, 'errorDetails'>, erro
 			remaining: 0,
 			resets_at: error.resetsAt.toISOString(),
 			retry_after: error.retryAfterSeconds,
+			// ADR 0026: which allowance is spent, and where the human adds an own key.
+			allowance: error.allowance,
+			...host.errorDetails?.(error),
 		});
 		result.headers['Retry-After'] = String(error.retryAfterSeconds);
 		return result;
@@ -302,7 +305,8 @@ export function throwProviderReadError(
 	if (
 		cause instanceof DataKeysRequiredError ||
 		cause instanceof ProviderKeyInvalidError ||
-		cause instanceof RateLimitError
+		cause instanceof RateLimitError ||
+		cause instanceof TrialDataBudgetExhaustedError
 	) {
 		throw cause;
 	}

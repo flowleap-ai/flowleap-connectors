@@ -151,22 +151,64 @@ export class DataKeysRequiredError extends Error {
 	}
 }
 
+/** Which allowance of the live data budget is spent (ADR 0026). */
+export type LiveDataAllowance = 'calls' | 'drawing_pages';
+
 /**
- * A trialing user's daily house-key budget is used up (ADR 0017). The backend's
- * `upstream_call` hook throws it; the clients never retry it and the error
- * mappers answer `429 trial_data_budget_exhausted` + Retry-After. The host
- * composes the message (it names the keys page); the default is a plain one.
+ * A user's daily House-key budget is used up (ADR 0017; ADR 0026 calls it the
+ * live data budget). The backend's `upstream_call` hook throws it; the clients
+ * never retry it and the error mappers answer `429 <code>` + Retry-After. A
+ * trialing user gets `trial_data_budget_exhausted` (this class); a License
+ * holder gets `live_data_budget_exhausted` ({@link LiveDataBudgetExhaustedError},
+ * a subclass, so one `instanceof` catches both). The host composes the message
+ * (it names the keys page); the default is a plain one.
  */
 export class TrialDataBudgetExhaustedError extends Error {
-	readonly code = ErrorCodes.trial_data_budget_exhausted;
+	readonly code: typeof ErrorCodes.trial_data_budget_exhausted | typeof ErrorCodes.live_data_budget_exhausted =
+		ErrorCodes.trial_data_budget_exhausted;
+	/** Which allowance is spent: live calls (default) or drawing pages. */
+	readonly allowance: LiveDataAllowance = 'calls';
 	constructor(
 		readonly provider: PatentProvider,
 		readonly resetsAt: Date,
 		readonly retryAfterSeconds: number,
 		message = `Today's shared patent-data budget is used up — it resets at ${resetsAt.toISOString()}.`,
+		allowance: LiveDataAllowance = 'calls',
 	) {
 		super(message);
 		this.name = 'TrialDataBudgetExhaustedError';
+		this.allowance = allowance;
+	}
+}
+
+/**
+ * A License holder's daily live data budget is used up (ADR 0026). Same fields and
+ * the same mapping as {@link TrialDataBudgetExhaustedError}, a code that does not say
+ * "trial".
+ */
+export class LiveDataBudgetExhaustedError extends TrialDataBudgetExhaustedError {
+	override readonly code = ErrorCodes.live_data_budget_exhausted;
+	constructor(
+		provider: PatentProvider,
+		resetsAt: Date,
+		retryAfterSeconds: number,
+		message?: string,
+		allowance: LiveDataAllowance = 'calls',
+	) {
+		super(provider, resetsAt, retryAfterSeconds, message, allowance);
+		this.name = 'LiveDataBudgetExhaustedError';
+	}
+}
+
+/**
+ * The host has no publication index (ADR 0026): no capability, or the backend's
+ * database URL is not set. Tools answer `503 publication_index_not_configured`.
+ */
+export class PublicationIndexNotConfiguredError extends Error {
+	readonly code = ErrorCodes.publication_index_not_configured;
+	constructor(message = 'The publication index is not configured on this deployment.') {
+		super(message);
+		this.name = 'PublicationIndexNotConfiguredError';
 	}
 }
 

@@ -21,8 +21,10 @@ import {
 	cachedProviderRead,
 	throwProviderReadError,
 	UpstreamError,
+	type ProviderReadFailure,
 	type ProviderReadResult,
 } from '../cached-provider-read.js';
+import { TrialDataBudgetExhaustedError } from '../errors.js';
 import { getCacheKey } from '../cache-key.js';
 import { ErrorCodes } from '../contract/error-codes.js';
 import type { ToolAccess, ToolAnnotations, ToolContext, ToolDefinition } from './definition.js';
@@ -150,7 +152,8 @@ export function unwrapRead<T>(result: ProviderReadResult<T>): T {
 	if (
 		code === ErrorCodes.data_keys_required ||
 		code === ErrorCodes.patent_provider_key_invalid ||
-		(code === ErrorCodes.rate_limit_exceeded && typeof result.body.error.service === 'string')
+		(code === ErrorCodes.rate_limit_exceeded && typeof result.body.error.service === 'string') ||
+		isBudgetFailure(result)
 	) {
 		throwProviderReadError(result);
 	}
@@ -185,6 +188,16 @@ export function unwrapRead<T>(result: ProviderReadResult<T>): T {
 		throw new ToolError(422, code, message, parameter ? { parameter, value } : undefined);
 	}
 	throw new ToolError(result.status, ErrorCodes.INTERNAL_ERROR, message);
+}
+
+/**
+ * A spent House-key budget (ADR 0017, ADR 0026) keeps its own code on the facade:
+ * the typed error is re-raised, so the host maps it to `trial_data_budget_exhausted`
+ * or `live_data_budget_exhausted` with Retry-After. Before, it fell to the generic
+ * 429 RATE_LIMITED.
+ */
+function isBudgetFailure(result: ProviderReadFailure): boolean {
+	return result.cause instanceof TrialDataBudgetExhaustedError;
 }
 
 /**
@@ -251,7 +264,8 @@ export function unwrapCachedOdp<T>(result: ProviderReadResult<T>): T {
 	if (
 		code === ErrorCodes.data_keys_required ||
 		code === ErrorCodes.patent_provider_key_invalid ||
-		(code === ErrorCodes.rate_limit_exceeded && typeof result.body.error.service === 'string')
+		(code === ErrorCodes.rate_limit_exceeded && typeof result.body.error.service === 'string') ||
+		isBudgetFailure(result)
 	) {
 		throwProviderReadError(result);
 	}

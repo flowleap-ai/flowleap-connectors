@@ -14,7 +14,7 @@
  *  OPS token cache, the OPS throttle buckets, the ODP request spacing).
  *--------------------------------------------------------------------------------------------*/
 
-import type { DataKeysRequiredError, ProviderKeyInvalidError } from './errors.js';
+import type { DataKeysRequiredError, ProviderKeyInvalidError, TrialDataBudgetExhaustedError } from './errors.js';
 import type { OpsDeadlineExceededError } from './ops/deadline.js';
 
 /**
@@ -116,7 +116,16 @@ export type ConnectorEvent =
 	 * A host may throw here to refuse the call — the backend charges its trial
 	 * data budget at this point and throws when today's budget is spent.
 	 */
-	| { readonly kind: 'upstream_call'; readonly office: PatentOffice }
+	| {
+			readonly kind: 'upstream_call';
+			readonly office: PatentOffice;
+			/**
+			 * Set when the call fetches one page of a drawing (an OPS image page). The
+			 * backend charges these to the drawing-page allowance of the live data budget
+			 * (ADR 0026), not to the call budget. Absent on every other call.
+			 */
+			readonly resource?: 'drawing_page';
+	  }
 	/** Which upstream the request consulted: a provider, or the cache. */
 	| { readonly kind: 'upstream'; readonly upstream: 'ops' | 'odp' | 'cache' }
 	/** How the request is ending, when the client knows better than a status code. */
@@ -168,6 +177,75 @@ export interface ConnectorUsFulltext {
 	read(docId: string): Promise<UsFulltextResult>;
 }
 
+/**
+ * One search of the publication index (ADR 0026): the words and the filters the
+ * `search_patents` tool took, already checked. Dates are `YYYYMMDD` integers as the
+ * source writes them.
+ */
+export interface PublicationIndexQuery {
+	/** The words query in web-search syntax (phrases, OR, -exclusion); null = filters only. */
+	readonly words: string | null;
+	/** CPC prefixes, e.g. ["H01M50", "H01M 10/05"]; a row matches when one of its codes starts with one. */
+	readonly cpc?: readonly string[];
+	/** A part of an applicant name, any case. */
+	readonly applicant?: string;
+	/** A part of an inventor name, any case. */
+	readonly inventor?: string;
+	/** Publication offices (country codes), e.g. ["EP", "US"]. */
+	readonly office?: readonly string[];
+	/** Kind-code prefixes, e.g. ["B"] for grants, ["A"] for applications. */
+	readonly kind?: readonly string[];
+	/** Publication date from, inclusive, YYYYMMDD. */
+	readonly from?: number;
+	/** Publication date to, inclusive, YYYYMMDD. */
+	readonly to?: number;
+	readonly sort: 'relevance' | 'date';
+	/** Zero-based row offset. */
+	readonly offset: number;
+	/** Rows on this page (1–100). */
+	readonly limit: number;
+}
+
+/** One publication as the index holds it. */
+export interface PublicationIndexItem {
+	/** The publication number in the EPO arm's form, e.g. "EP1000000A1". */
+	readonly docId: string;
+	readonly title: string | null;
+	/** The English abstract, or null when the source has none in English. */
+	readonly abstract: string | null;
+	readonly applicants: string[];
+	readonly inventors: string[];
+	/** YYYYMMDD, as the EPO arm writes it. */
+	readonly publicationDate: string | null;
+	readonly country: string;
+	readonly kind: string | null;
+	readonly familyId: string | null;
+	readonly cpc: string[];
+	readonly applicationNumber: string | null;
+	readonly filingDate: string | null;
+	readonly priorityDate: string | null;
+}
+
+/** One page of index hits, with the total and the edition it came from. */
+export interface PublicationIndexPage {
+	/** Matching rows; with `totalIsLowerBound`, at least this many (the count stops at a cap). */
+	readonly total: number;
+	readonly totalIsLowerBound?: boolean;
+	readonly items: PublicationIndexItem[];
+	/** The edition date (the source table's last-modified date), YYYY-MM-DD. */
+	readonly asOf: string;
+}
+
+/**
+ * The publication index (ADR 0026): the backend's hosted edition of every
+ * publication. Absent on a host: `search_patents` provider `index` answers
+ * `publication_index_not_configured`. Throw {@link PublicationIndexNotConfiguredError}
+ * when the host has it but cannot use it (no database URL).
+ */
+export interface ConnectorPublicationIndex {
+	search(query: PublicationIndexQuery): Promise<PublicationIndexPage>;
+}
+
 export interface ConnectorSettings {
 	/**
 	 * The wall-clock budget of one logical OPS request, retries included, in
@@ -200,6 +278,8 @@ export interface ConnectorHost {
 	readonly ocr?: ConnectorOcr;
 	/** The US full-text source (ADR 0024). Absent: US claims are `not_configured`. */
 	readonly usFulltext?: ConnectorUsFulltext;
+	/** The publication index (ADR 0026). Absent: `search_patents` provider `index` is not configured. */
+	readonly publicationIndex?: ConnectorPublicationIndex;
 	readonly settings?: ConnectorSettings;
 	/**
 	 * Extra fields a host adds to the error envelope of a typed key error — the
@@ -209,7 +289,7 @@ export interface ConnectorHost {
 	 * caller's own EPO key.
 	 */
 	errorDetails?(
-		error: DataKeysRequiredError | ProviderKeyInvalidError | OpsDeadlineExceededError,
+		error: DataKeysRequiredError | ProviderKeyInvalidError | OpsDeadlineExceededError | TrialDataBudgetExhaustedError,
 	): Record<string, unknown> | undefined;
 }
 

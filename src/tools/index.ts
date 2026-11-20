@@ -62,3 +62,8 @@ export {
 	SEARCH_PATENTS_DESCRIPTION,
 	type SearchPatentsInput,
 } from './search-parity.js';
+export {
+	PUBLICATION_INDEX_ATTRIBUTION,
+	PUBLICATION_INDEX_SOURCE,
+	toPublicationIndexQuery,
+} from './publication-index-search.js';

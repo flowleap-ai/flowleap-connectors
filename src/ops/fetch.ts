@@ -142,7 +142,12 @@ export async function opsFetch(
       // client has already left. Throws the typed 429 when the budget is gone,
       // still without touching EPO at all.
       if (!charged) {
-        host.onOutcome?.({ kind: "upstream_call", office: "epo" });
+        // ADR 0026: a drawing page spends the drawing-page allowance, not the call budget.
+        host.onOutcome?.(
+          path.includes("/published-data/images/")
+            ? { kind: "upstream_call", office: "epo", resource: "drawing_page" }
+            : { kind: "upstream_call", office: "epo" }
+        );
         charged = true;
       }
 

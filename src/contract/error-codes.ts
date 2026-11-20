@@ -97,6 +97,24 @@ export const ErrorCodes = {
 	 */
 	trial_data_budget_low: 'trial_data_budget_low',
 
+	// ── Live data budget (ADR 0026) ──────────────────────────────────────────
+	/**
+	 * 429 — a License holder's daily live data budget on the House keys is spent
+	 * (ADR 0026: 300 live calls per office per UTC day, and an allowance of drawing
+	 * pages). The same fields as `trial_data_budget_exhausted`, which a trialing user
+	 * keeps getting, plus `allowance` (`calls` | `drawing_pages`). The user's own key
+	 * for that office lifts the limit.
+	 */
+	live_data_budget_exhausted: 'live_data_budget_exhausted',
+
+	// ── Publication index (ADR 0026) ─────────────────────────────────────────
+	/**
+	 * 503 — the publication index (or the hosted US claims) is not configured on this
+	 * deployment: no database URL, or a host without the capability. Not retryable on the
+	 * same deployment. Never a raw database failure.
+	 */
+	publication_index_not_configured: 'publication_index_not_configured',
+
 	// ── Rate limiting ─────────────────────────────────────────────────────────
 	/** 429 — FlowLeap's own per-identity abuse limit. Carries Retry-After. */
 	rate_limited: 'rate_limited',
