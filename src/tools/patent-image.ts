@@ -28,6 +28,7 @@
  *  patentNumberInput); this module holds the parameters and the handler body.
  *--------------------------------------------------------------------------------------------*/
 
+import { LiveDataBudgetExhaustedError } from '../errors.js';
 import { z } from 'zod';
 import { recordCacheRead } from '../cache-visibility.js';
 import { ErrorCodes } from '../contract/error-codes.js';
@@ -95,6 +96,16 @@ export interface GetPatentImageInput {
 }
 
 /** Pick the best-matching format entry (source preferred, then PDF > PNG > TIFF) — route parity. */
+/**
+ * A page refused because the drawing-page allowance (or the call budget) of the
+ * live data budget is spent (ADR 0026) is not a failed page to drop: the whole
+ * call answers the typed 429, so the agent knows to wait instead of reading a
+ * short page list as the drawing.
+ */
+function throwIfBudgetSpent(cause: unknown): void {
+	if (cause instanceof LiveDataBudgetExhaustedError) throw cause;
+}
+
 function pickFormatInfo(
 	metadata: ImageInquiryData,
 	sourceFormat: 'png' | 'tiff' | 'pdf'
@@ -109,7 +120,8 @@ function pickFormatInfo(
 }
 
 /**
- * Bounded-concurrency map; failed items are dropped (route parity). When
+ * Bounded-concurrency map; failed items are dropped (route parity), except a
+ * spent live data budget, which is thrown. When
  * `stop` answers true for a result, the remaining items are not fetched and
  * come back as `rest` (fit=compact's response budget, #589).
  */
@@ -124,6 +136,9 @@ async function processInBatches<T, R>(
 		const batch = items.slice(i, i + batchSize);
 		const batchResults = await Promise.allSettled(batch.map(fn));
 		for (const [j, r] of batchResults.entries()) {
+			// A spent live data budget is not a failed page to drop: it ends the call (ADR 0026).
+			// The pages read before it are cached, so a retry after the reset does not spend them again.
+			if (r.status === 'rejected' && r.reason instanceof LiveDataBudgetExhaustedError) throw r.reason;
 			if (r.status !== 'fulfilled') continue;
 			if (stop(r.value)) {
 				return { results, rest: items.slice(i + j) };
@@ -238,6 +253,7 @@ export async function runGetPatentImage(
 			async (page): Promise<FigureData | null> => {
 				const pageResult = await ops.getFigurePageCompact(formatInfo.link, page);
 				if (!pageResult.ok) {
+					throwIfBudgetSpent(pageResult.cause);
 					logPageFailure(ctx, page, pageResult.body.error.message);
 					return null;
 				}
@@ -272,6 +288,7 @@ export async function runGetPatentImage(
 				renderToPng,
 			});
 			if (!pageResult.ok) {
+				throwIfBudgetSpent(pageResult.cause);
 				logPageFailure(ctx, page, pageResult.body.error.message);
 				return null;
 			}

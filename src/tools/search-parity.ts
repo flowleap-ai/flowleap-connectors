@@ -26,10 +26,11 @@
  *
  *   - Publication index (provider=index, ADR 0026): FlowLeap's hosted edition
  *     of every publication, read through the host's `publicationIndex`
- *     capability — a words query in web-search syntax plus filters, the EPO
- *     item shape, `total`, `source: "publication_index"`, `asOf` and the CC BY
- *     attribution. No office call, so no Patent-Data Key, no live data budget
- *     and no office quota (./publication-index-search.ts).
+ *     capability (./publication-index-search.ts). Offered ONLY by a host that
+ *     declares that capability: `searchPatentsIndexInput` and
+ *     `SEARCH_PATENTS_INDEX_DESCRIPTION` extend the schema and description
+ *     below, which stay byte-identical for every other host (the free desktop
+ *     app among them). One tool, one handler; two published schemas.
  *
  *  Snake_case parameter names per the facade convention (range_filters, …);
  *  they map 1:1 onto the ODP client's camelCase request fields.
@@ -86,18 +87,13 @@ function parsedValue<T>(parsed: Parsed<T>): T {
 }
 
 export const searchPatentsInput = z.object({
-	query: z
-		.string()
-		.min(1)
-		.describe(
-			'CQL (epo_ops), Lucene (uspto), or plain words (index: web-search syntax — "quoted phrase", OR, -exclusion; "*" for filters only)'
-		),
-	provider: z.enum(['epo_ops', 'uspto', 'index']).default('epo_ops'),
+	query: z.string().min(1).describe('CQL (epo_ops) or Lucene (uspto) query'),
+	provider: z.enum(['epo_ops', 'uspto']).default('epo_ops'),
 	range: z
 		.string()
 		.regex(/^\d+-\d+$/)
 		.default('1-25')
-		.describe('epo_ops and index: result range "start-end", max 100 per page'),
+		.describe('epo_ops only: result range "start-end", max 100 per page'),
 	details: z
 		.boolean()
 		.default(true)
@@ -120,12 +116,11 @@ export const searchPatentsInput = z.object({
 		.superRefine(refineWith(parseRangeFilter))
 		.optional()
 		.describe(`uspto only: one inclusive range, ${RANGE_FILTERS_FORM}`),
-	// Checked per provider by the object refinement below: a ODP sort string for
-	// uspto, `relevance` or `date` for index.
 	sort: z
 		.string()
+		.superRefine(refineWith(parseSort))
 		.optional()
-		.describe(`uspto: ${SORT_FORM}; index: "relevance" (default) or "date" (newest first)`),
+		.describe(`uspto only: ${SORT_FORM}`),
 	fields: z
 		.array(z.string())
 		.optional()
@@ -142,26 +137,48 @@ export const searchPatentsInput = z.object({
 			'uspto only: opt-in EPO OPS enrichment of each granted record, attached under its ' +
 				'epoEnrichment block. Keys: abstract, claims, family, legal, ipc.'
 		),
-	...publicationIndexFilters,
-}).superRefine((input, refinement) => {
-	if (input.sort === undefined) return;
-	if (input.provider === 'uspto') {
-		const parsed = parseSort(input.sort);
-		if (!parsed.ok) refinement.addIssue({ code: 'custom', path: ['sort'], message: parsed.message });
-	} else if (input.provider === 'index' && !INDEX_SORTS.includes(input.sort as IndexSort)) {
-		refinement.addIssue({ code: 'custom', path: ['sort'], message: 'index sort is "relevance" or "date"' });
-	}
 });
 
-export type SearchPatentsInput = z.infer<typeof searchPatentsInput>;
+/**
+ * The schema of a host with a publication index (ADR 0026): the base schema plus
+ * provider `index` and its filters. `sort` is checked per provider by the object
+ * refinement: an ODP sort string for uspto, `relevance` or `date` for index.
+ */
+export const searchPatentsIndexInput = searchPatentsInput
+	.extend({
+		query: z
+			.string()
+			.min(1)
+			.describe(
+				'CQL (epo_ops), Lucene (uspto), or plain words (index: web-search syntax — "quoted phrase", OR, -exclusion; "*" for filters only)'
+			),
+		provider: z.enum(['epo_ops', 'uspto', 'index']).default('epo_ops'),
+		range: z
+			.string()
+			.regex(/^\d+-\d+$/)
+			.default('1-25')
+			.describe('epo_ops and index: result range "start-end", max 100 per page'),
+		sort: z
+			.string()
+			.optional()
+			.describe(`uspto: ${SORT_FORM}; index: "relevance" (default) or "date" (newest first)`),
+		...publicationIndexFilters,
+	})
+	.superRefine((input, refinement) => {
+		if (input.sort === undefined) return;
+		if (input.provider === 'uspto') {
+			const parsed = parseSort(input.sort);
+			if (!parsed.ok) refinement.addIssue({ code: 'custom', path: ['sort'], message: parsed.message });
+		} else if (input.provider === 'index' && !INDEX_SORTS.includes(input.sort as IndexSort)) {
+			refinement.addIssue({ code: 'custom', path: ['sort'], message: 'index sort is "relevance" or "date"' });
+		}
+	});
+
+/** The handler's input: either schema (the base one never carries provider `index`). */
+export type SearchPatentsInput = z.infer<typeof searchPatentsIndexInput>;
 
 export const SEARCH_PATENTS_DESCRIPTION =
-	'Search patents. provider=index searches FlowLeap\'s publication index (every publication of every office, English title and abstract, ' +
-	'one quarterly edition; no office quota, no key): plain words with "phrases", OR and -exclusions, plus the filters cpc (prefix), ' +
-	'applicant, inventor, office, kind, from/to (publication date) and sort=relevance|date; results carry `total`, ' +
-	'`source: "publication_index"`, `asOf` (the edition date) and the CC BY attribution. Publications newer than `asOf` ' +
-	'are not in it: add an epo_ops search for those. ' +
-	'provider=epo_ops uses EPO OPS CQL (worldwide bibliographic search; the text tier is get_claims and get_description); provider=uspto uses ' +
+	'Search patents. provider=epo_ops uses EPO OPS CQL (worldwide bibliographic search; the text tier is get_claims and get_description); provider=uspto uses ' +
 	'USPTO ODP Lucene over US applications. Use get_search_syntax for the query grammar. ' +
 	'epo_ops results are hydrated by default (title, abstract, applicants, publication date per ' +
 	'document); pass details=false for bare references, and countries=["EP","WO"] to restrict to ' +
@@ -170,6 +187,15 @@ export const SEARCH_PATENTS_DESCRIPTION =
 	'"applicationMetaData.filingDate 1900-01-01 2008-04-16" for filings before a 2008-04-17 priority date), ' +
 	'sort (e.g. "applicationMetaData.filingDate desc"), fields and facets, plus enrich=["abstract","claims","family","legal","ipc"] to attach EPO-sourced data ' +
 	'under each granted record\'s epoEnrichment block.';
+
+/** The description of a host with a publication index: the index first, then the base description. */
+export const SEARCH_PATENTS_INDEX_DESCRIPTION =
+	'Search patents. provider=index searches FlowLeap\'s publication index (every publication of every office, English title and abstract, ' +
+	'one quarterly edition; no office quota, no key): plain words with "phrases", OR and -exclusions, plus the filters cpc (subclass, ' +
+	'main group or symbol), applicant, inventor, office, kind, from/to (publication date) and sort=relevance|date; results carry `total`, ' +
+	'`source: "publication_index"`, `asOf` (the edition date) and the CC BY attribution. Publications newer than `asOf` ' +
+	'are not in it: add an epo_ops search for those. ' +
+	SEARCH_PATENTS_DESCRIPTION.replace(/^Search patents\. /, '');
 
 // ============================================================================
 // EPO hydration fan-out (route parity: full abstract, full applicant list)

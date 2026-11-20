@@ -39,7 +39,7 @@ import {
 	DataKeysRequiredError,
 	ProviderKeyInvalidError,
 	RateLimitError,
-	TrialDataBudgetExhaustedError,
+	LiveDataBudgetExhaustedError,
 	UpstreamError,
 	UpstreamUnavailableError,
 	type PatentProvider,
@@ -171,7 +171,7 @@ export function mapProviderError(host: Pick<ConnectorHost, 'errorDetails'>, erro
 
 	// ADR 0017: the trialing user's daily house-key budget is spent → 429 with a
 	// Retry-After to the next UTC day. The BYOK nudge rides the message.
-	if (error instanceof TrialDataBudgetExhaustedError) {
+	if (error instanceof LiveDataBudgetExhaustedError) {
 		const result = envelope(429, error.code, error.message, {
 			provider: error.provider,
 			remaining: 0,
@@ -306,7 +306,7 @@ export function throwProviderReadError(
 		cause instanceof DataKeysRequiredError ||
 		cause instanceof ProviderKeyInvalidError ||
 		cause instanceof RateLimitError ||
-		cause instanceof TrialDataBudgetExhaustedError
+		cause instanceof LiveDataBudgetExhaustedError
 	) {
 		throw cause;
 	}

@@ -46,6 +46,8 @@ import { detectPatentProvider } from './provider.js';
 import {
 	searchPatentsHandler,
 	searchPatentsInput,
+	searchPatentsIndexInput,
+	SEARCH_PATENTS_INDEX_DESCRIPTION,
 	SEARCH_PATENTS_DESCRIPTION,
 } from './search-parity.js';
 import {
@@ -993,6 +995,22 @@ async function runOfficeTool(name: string, input: Record<string, unknown>, ctx: 
  * The office tools, in the order the backend's catalog lists them. Both hosts
  * register exactly these, under exactly these names (ADR 0019 decision 5).
  */
-export function officeTools(): readonly ToolDefinition[] {
-	return definitions;
+export function officeTools(options: OfficeToolOptions = {}): readonly ToolDefinition[] {
+	if (!options.publicationIndex) return definitions;
+	// ADR 0026: the same search_patents tool and handler, with the index schema and description.
+	return definitions.map((definition) =>
+		definition.name === 'search_patents'
+			? ({ ...definition, description: SEARCH_PATENTS_INDEX_DESCRIPTION, input: searchPatentsIndexInput } as ToolDefinition)
+			: definition
+	);
+}
+
+/** What the host offers beyond the office clients. */
+export interface OfficeToolOptions {
+	/**
+	 * The host serves the publication index (ADR 0026): search_patents publishes
+	 * provider `index` and its filters. Absent or false: the schema every host
+	 * published before ADR 0026, byte for byte.
+	 */
+	publicationIndex?: boolean;
 }

@@ -12,7 +12,7 @@ export type {
 	JsonSchema,
 } from './definition.js';
 export { toolInputJsonSchema } from './definition.js';
-export { officeTools, patentNumberInput, usApplicationNumberInput } from './office-tools.js';
+export { officeTools, patentNumberInput, usApplicationNumberInput, type OfficeToolOptions } from './office-tools.js';
 export { ocrTool } from './ocr-tool.js';
 export {
 	EXAMINER_BASELINE_SHAPE_VERSION,
@@ -58,12 +58,15 @@ export {
 } from './family-coverage.js';
 export {
 	searchPatentsInput,
+	searchPatentsIndexInput,
 	searchPatentsHandler,
 	SEARCH_PATENTS_DESCRIPTION,
+	SEARCH_PATENTS_INDEX_DESCRIPTION,
 	type SearchPatentsInput,
 } from './search-parity.js';
 export {
 	PUBLICATION_INDEX_ATTRIBUTION,
 	PUBLICATION_INDEX_SOURCE,
+	publicationIndexAttribution,
 	toPublicationIndexQuery,
 } from './publication-index-search.js';

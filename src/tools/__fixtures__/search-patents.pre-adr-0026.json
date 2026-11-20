@@ -1,0 +1,98 @@
+{
+  "description": "Search patents. provider=epo_ops uses EPO OPS CQL (worldwide bibliographic search; the text tier is get_claims and get_description); provider=uspto uses USPTO ODP Lucene over US applications. Use get_search_syntax for the query grammar. epo_ops results are hydrated by default (title, abstract, applicants, publication date per document); pass details=false for bare references, and countries=[\"EP\",\"WO\"] to restrict to those publication countries \u2014 the filter rides the CQL, so `total` counts the filtered set and `effectiveQuery` echoes the CQL sent. uspto accepts range_filters (one range, e.g. \"applicationMetaData.filingDate 1900-01-01 2008-04-16\" for filings before a 2008-04-17 priority date), sort (e.g. \"applicationMetaData.filingDate desc\"), fields and facets, plus enrich=[\"abstract\",\"claims\",\"family\",\"legal\",\"ipc\"] to attach EPO-sourced data under each granted record's epoEnrichment block.",
+  "inputSchema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "properties": {
+      "query": {
+        "type": "string",
+        "minLength": 1,
+        "description": "CQL (epo_ops) or Lucene (uspto) query"
+      },
+      "provider": {
+        "default": "epo_ops",
+        "type": "string",
+        "enum": [
+          "epo_ops",
+          "uspto"
+        ]
+      },
+      "range": {
+        "default": "1-25",
+        "description": "epo_ops only: result range \"start-end\", max 100 per page",
+        "type": "string",
+        "pattern": "^\\d+-\\d+$"
+      },
+      "details": {
+        "default": true,
+        "description": "epo_ops only: hydrate each result with title, abstract, applicants and publication date via per-document bibliography (default). Set false for bare document references only.",
+        "type": "boolean"
+      },
+      "countries": {
+        "description": "epo_ops only: restrict to these publication countries, e.g. [\"EP\",\"WO\"]. Compiled into the CQL as `pn any \"EP WO\"`, so `total` counts the filtered match set; the CQL actually sent comes back as `effectiveQuery`.",
+        "type": "array",
+        "items": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 2
+        }
+      },
+      "limit": {
+        "default": 25,
+        "description": "uspto only",
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 100
+      },
+      "offset": {
+        "default": 0,
+        "description": "uspto only",
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 9007199254740991
+      },
+      "range_filters": {
+        "description": "uspto only: one inclusive range, \"<field> <from> <to>\": a field path, then both ends (dates YYYY-MM-DD or integers), separated by spaces, e.g. \"applicationMetaData.filingDate 1900-01-01 2008-04-16\" (filed before a 2008-04-17 priority date)",
+        "type": "string"
+      },
+      "sort": {
+        "description": "uspto only: \"<field> asc|desc\", e.g. \"applicationMetaData.filingDate desc\"",
+        "type": "string"
+      },
+      "fields": {
+        "description": "uspto only: ODP field projection (defaults to the standard compact field set)",
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "facets": {
+        "description": "uspto only: the fields to count values of, one field path or a comma-separated list, e.g. \"applicationMetaData.applicationTypeLabelName,applicationMetaData.applicationStatusDescriptionText\"",
+        "type": "string"
+      },
+      "enrich": {
+        "description": "uspto only: opt-in EPO OPS enrichment of each granted record, attached under its epoEnrichment block. Keys: abstract, claims, family, legal, ipc.",
+        "type": "array",
+        "items": {
+          "type": "string",
+          "enum": [
+            "abstract",
+            "claims",
+            "family",
+            "legal",
+            "ipc"
+          ]
+        }
+      }
+    },
+    "required": [
+      "query",
+      "provider",
+      "range",
+      "details",
+      "limit",
+      "offset"
+    ],
+    "additionalProperties": false
+  }
+}

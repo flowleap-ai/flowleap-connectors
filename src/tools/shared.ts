@@ -24,7 +24,7 @@ import {
 	type ProviderReadFailure,
 	type ProviderReadResult,
 } from '../cached-provider-read.js';
-import { TrialDataBudgetExhaustedError } from '../errors.js';
+import { LiveDataBudgetExhaustedError } from '../errors.js';
 import { getCacheKey } from '../cache-key.js';
 import { ErrorCodes } from '../contract/error-codes.js';
 import type { ToolAccess, ToolAnnotations, ToolContext, ToolDefinition } from './definition.js';
@@ -197,7 +197,7 @@ export function unwrapRead<T>(result: ProviderReadResult<T>): T {
  * 429 RATE_LIMITED.
  */
 function isBudgetFailure(result: ProviderReadFailure): boolean {
-	return result.cause instanceof TrialDataBudgetExhaustedError;
+	return result.cause instanceof LiveDataBudgetExhaustedError;
 }
 
 /**

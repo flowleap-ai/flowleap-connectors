@@ -14,7 +14,7 @@
  *  OPS token cache, the OPS throttle buckets, the ODP request spacing).
  *--------------------------------------------------------------------------------------------*/
 
-import type { DataKeysRequiredError, ProviderKeyInvalidError, TrialDataBudgetExhaustedError } from './errors.js';
+import type { DataKeysRequiredError, ProviderKeyInvalidError, LiveDataBudgetExhaustedError } from './errors.js';
 import type { OpsDeadlineExceededError } from './ops/deadline.js';
 
 /**
@@ -124,7 +124,7 @@ export type ConnectorEvent =
 			 * backend charges these to the drawing-page allowance of the live data budget
 			 * (ADR 0026), not to the call budget. Absent on every other call.
 			 */
-			readonly resource?: 'drawing_page';
+			readonly resource?: 'drawing_pages';
 	  }
 	/** Which upstream the request consulted: a provider, or the cache. */
 	| { readonly kind: 'upstream'; readonly upstream: 'ops' | 'odp' | 'cache' }
@@ -291,7 +291,7 @@ export interface ConnectorHost {
 	 * caller's own EPO key.
 	 */
 	errorDetails?(
-		error: DataKeysRequiredError | ProviderKeyInvalidError | OpsDeadlineExceededError | TrialDataBudgetExhaustedError,
+		error: DataKeysRequiredError | ProviderKeyInvalidError | OpsDeadlineExceededError | LiveDataBudgetExhaustedError,
 	): Record<string, unknown> | undefined;
 }
 

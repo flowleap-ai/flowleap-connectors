@@ -8,7 +8,7 @@ import {
   ClientGoneError,
   DataKeysRequiredError,
   ProviderKeyInvalidError,
-  TrialDataBudgetExhaustedError,
+  LiveDataBudgetExhaustedError,
   UpstreamUnavailableError,
 } from "../errors.js";
 import { parseRetryAfter } from "../fetch-with-retry.js";
@@ -145,7 +145,7 @@ export async function opsFetch(
         // ADR 0026: a drawing page spends the drawing-page allowance, not the call budget.
         host.onOutcome?.(
           path.includes("/published-data/images/")
-            ? { kind: "upstream_call", office: "epo", resource: "drawing_page" }
+            ? { kind: "upstream_call", office: "epo", resource: "drawing_pages" }
             : { kind: "upstream_call", office: "epo" }
         );
         charged = true;
@@ -246,9 +246,9 @@ export async function opsFetch(
         throw error;
       }
 
-      // Today's trial data budget is spent (ADR 0017). A retry would only charge
+      // Today's live data budget is spent (ADR 0017, ADR 0026). A retry would only charge
       // again against a cap that is already reached: surface the typed 429 now.
-      if (error instanceof TrialDataBudgetExhaustedError) {
+      if (error instanceof LiveDataBudgetExhaustedError) {
         throw error;
       }
 

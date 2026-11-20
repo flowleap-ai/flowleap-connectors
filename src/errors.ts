@@ -155,19 +155,20 @@ export class DataKeysRequiredError extends Error {
 export type LiveDataAllowance = 'calls' | 'drawing_pages';
 
 /**
- * A user's daily House-key budget is used up (ADR 0017; ADR 0026 calls it the
- * live data budget). The backend's `upstream_call` hook throws it; the clients
- * never retry it and the error mappers answer `429 <code>` + Retry-After. A
- * trialing user gets `trial_data_budget_exhausted` (this class); a License
- * holder gets `live_data_budget_exhausted` ({@link LiveDataBudgetExhaustedError},
- * a subclass, so one `instanceof` catches both). The host composes the message
- * (it names the keys page); the default is a plain one.
+ * A user's daily live data budget on the House keys is used up (ADR 0026; the
+ * trial data budget of ADR 0017 before). The backend's `upstream_call` hook
+ * throws it; the clients never retry it and the error mappers answer
+ * `429 <code>` + Retry-After. A License holder gets `live_data_budget_exhausted`;
+ * a trialing user keeps the older wire code through
+ * {@link TrialDataBudgetExhaustedError}. One `instanceof` of this class catches
+ * both. The host composes the message (it names the keys page); the default is
+ * a plain one.
  */
-export class TrialDataBudgetExhaustedError extends Error {
-	readonly code: typeof ErrorCodes.trial_data_budget_exhausted | typeof ErrorCodes.live_data_budget_exhausted =
-		ErrorCodes.trial_data_budget_exhausted;
+export class LiveDataBudgetExhaustedError extends Error {
+	readonly code: typeof ErrorCodes.live_data_budget_exhausted | typeof ErrorCodes.trial_data_budget_exhausted =
+		ErrorCodes.live_data_budget_exhausted;
 	/** Which allowance is spent: live calls (default) or drawing pages. */
-	readonly allowance: LiveDataAllowance = 'calls';
+	readonly allowance: LiveDataAllowance;
 	constructor(
 		readonly provider: PatentProvider,
 		readonly resetsAt: Date,
@@ -176,18 +177,18 @@ export class TrialDataBudgetExhaustedError extends Error {
 		allowance: LiveDataAllowance = 'calls',
 	) {
 		super(message);
-		this.name = 'TrialDataBudgetExhaustedError';
+		this.name = 'LiveDataBudgetExhaustedError';
 		this.allowance = allowance;
 	}
 }
 
 /**
- * A License holder's daily live data budget is used up (ADR 0026). Same fields and
- * the same mapping as {@link TrialDataBudgetExhaustedError}, a code that does not say
- * "trial".
+ * The live data budget of a TRIALING user is used up: the same error, with the
+ * wire code existing clients know, `trial_data_budget_exhausted` (ADR 0017,
+ * kept by ADR 0026).
  */
-export class LiveDataBudgetExhaustedError extends TrialDataBudgetExhaustedError {
-	override readonly code = ErrorCodes.live_data_budget_exhausted;
+export class TrialDataBudgetExhaustedError extends LiveDataBudgetExhaustedError {
+	override readonly code = ErrorCodes.trial_data_budget_exhausted;
 	constructor(
 		provider: PatentProvider,
 		resetsAt: Date,
@@ -196,7 +197,7 @@ export class LiveDataBudgetExhaustedError extends TrialDataBudgetExhaustedError 
 		allowance: LiveDataAllowance = 'calls',
 	) {
 		super(provider, resetsAt, retryAfterSeconds, message, allowance);
-		this.name = 'LiveDataBudgetExhaustedError';
+		this.name = 'TrialDataBudgetExhaustedError';
 	}
 }
 

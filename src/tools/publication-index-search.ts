@@ -39,6 +39,11 @@ export const PUBLICATION_INDEX_ATTRIBUTION = Object.freeze({
 	text: 'Contains data from Google Patents Public Datasets (IFI CLAIMS Patent Services and Google), licensed under CC BY 4.0.',
 });
 
+/** The attribution of an index answer: the edition record's own text when the host has one, else the default. */
+export function publicationIndexAttribution(text?: string | null) {
+	return text ? { ...PUBLICATION_INDEX_ATTRIBUTION, text } : PUBLICATION_INDEX_ATTRIBUTION;
+}
+
 export const INDEX_SORTS = ['relevance', 'date'] as const;
 export type IndexSort = (typeof INDEX_SORTS)[number];
 
@@ -202,6 +207,6 @@ export async function searchPublicationIndex(input: IndexSearchInput, ctx: ToolC
 		docs: page.items.map(toItem),
 		source: PUBLICATION_INDEX_SOURCE,
 		asOf: page.asOf,
-		attribution: page.attribution ? { ...PUBLICATION_INDEX_ATTRIBUTION, text: page.attribution } : PUBLICATION_INDEX_ATTRIBUTION,
+		attribution: publicationIndexAttribution(page.attribution),
 	};
 }
