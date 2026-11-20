@@ -234,6 +234,8 @@ export interface PublicationIndexPage {
 	readonly items: PublicationIndexItem[];
 	/** The edition date (the source table's last-modified date), YYYY-MM-DD. */
 	readonly asOf: string;
+	/** The attribution text of the edition record, when the host has one; else the package's default text. */
+	readonly attribution?: string;
 }
 
 /**

@@ -62,14 +62,14 @@ const dateInput = z
 export const publicationIndexFilters = {
 	cpc: oneOrMany(z.string().min(1).max(32))
 		.optional()
-		.describe('index only: CPC prefix, or a list (any of them), e.g. "H01M10/05" or ["H01M", "H02J7"]. Spaces are ignored.'),
+		.describe('index only: CPC subclass ("H01M"), main group ("H01M10") or full symbol ("H01M10/0525"), or a list (any of them). Spaces are ignored.'),
 	applicant: z
 		.string()
 		.min(2)
 		.max(200)
 		.optional()
-		.describe('index only: a part of an applicant name (harmonized), any case, e.g. "siemens"'),
-	inventor: z.string().min(2).max(200).optional().describe('index only: a part of an inventor name, any case'),
+		.describe('index only: words of the applicant name (harmonized), any case, e.g. "siemens" or "toyota motor"'),
+	inventor: z.string().min(2).max(200).optional().describe('index only: words of an inventor name, any case'),
 	office: oneOrMany(z.string().regex(/^[A-Za-z]{2}$/, 'an office is a two-letter country code'))
 		.optional()
 		.describe('index only: publication office (country code), or a list, e.g. "EP" or ["US","CN"]'),
@@ -202,6 +202,6 @@ export async function searchPublicationIndex(input: IndexSearchInput, ctx: ToolC
 		docs: page.items.map(toItem),
 		source: PUBLICATION_INDEX_SOURCE,
 		asOf: page.asOf,
-		attribution: PUBLICATION_INDEX_ATTRIBUTION,
+		attribution: page.attribution ? { ...PUBLICATION_INDEX_ATTRIBUTION, text: page.attribution } : PUBLICATION_INDEX_ATTRIBUTION,
 	};
 }
