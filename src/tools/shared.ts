@@ -141,6 +141,9 @@ export function flexibleId(min: number) {
  *    request, not the server;
  *  - anything else surfaces as INTERNAL_ERROR with the upstream status.
  */
+/** The fields of a US claims holding gap that pass to `details` (../fulltext-router.ts `notHeld`). */
+const US_CLAIMS_HOLDING_FIELDS = ['holding', 'source', 'asOf', 'coveredThrough', 'publicationDate', 'preGrantPublication'] as const;
+
 export function unwrapRead<T>(result: ProviderReadResult<T>): T {
 	if (result.ok) {
 		// Surface cache visibility to the facade envelope's `cached` flag
@@ -161,16 +164,24 @@ export function unwrapRead<T>(result: ProviderReadResult<T>): T {
 		// The router's structured fields ride under `details`: `reason` and, on
 		// `no_source` only, the family-member `workaround` (ADR 0024, #581); on a
 		// host without the section's source, the `paidRoute` (ADR 0019 decision 3).
+		// When the US claims source says why it does not hold a publication, its holding
+		// fields ride there too (`holding`, `source`, `asOf`, `coveredThrough`,
+		// `publicationDate`, `preGrantPublication`).
 		const { reason, workaround, paidRoute } = result.body.error as {
 			reason?: string;
 			workaround?: unknown;
 			paidRoute?: unknown;
 		};
+		const holding: Record<string, unknown> = {};
+		for (const field of US_CLAIMS_HOLDING_FIELDS) {
+			const value = (result.body.error as Record<string, unknown>)[field];
+			if (value !== undefined) holding[field] = value;
+		}
 		throw new ToolError(
 			result.status,
 			ErrorCodes.FULLTEXT_UNAVAILABLE,
 			message,
-			reason ? { reason, ...(workaround ? { workaround } : {}), ...(paidRoute ? { paidRoute } : {}) } : undefined
+			reason ? { reason, ...(workaround ? { workaround } : {}), ...(paidRoute ? { paidRoute } : {}), ...holding } : undefined
 		);
 	}
 	throwIfUpstreamUnavailable(result);

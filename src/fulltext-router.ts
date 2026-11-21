@@ -4,7 +4,8 @@
  *  Makes get_claims / get_description provider-agnostic. EPO OPS serves full text
  *  only for EP/WO and 404s (raw `CLIENT.InvalidCountryCode` XML) for every other
  *  office. This router keeps OPS for the offices it covers, routes US claims to
- *  the BigQuery materialized full-text table, and returns a CLEAN "unavailable"
+ *  the host's US claims source (the backend: the publication index, ADR 0026; the
+ *  table's id for that service is still `bigquery`), and returns a CLEAN "unavailable"
  *  result (not raw upstream XML) for every office and section with no source.
  *  So an agent can always tell "no source for this office" from a backend
  *  failure. The office coverage comes from ./office-coverage.ts; ADR 0024
@@ -24,11 +25,13 @@
 import { recordCacheRead } from './cache-visibility.js';
 import type { ConnectorContext } from './context.js';
 import { ErrorCodes } from './contract/error-codes.js';
-import type { UsFulltextResult } from './host.js';
+import type { UsClaimsCoverage, UsClaimsMiss, UsFulltextResult } from './host.js';
 import { getClaims as getOpsClaims, getDescription as getOpsDescription, getFamily } from './ops/direct.js';
 import { parseDocumentId } from './ops/utils.js';
 import {
 	FAMILY_MEMBER_WORKAROUND,
+	TEXT_OFFICE_COVERAGE,
+	TEXT_SECTION_TOOL,
 	familyMemberWorkaroundNote,
 	officeCoverageSentence,
 	officeList,
@@ -84,15 +87,74 @@ function unavailable(country: string, docId: string, section: string): ProviderR
 }
 
 /**
- * The BigQuery US full-text table does not hold this publication. A holding
- * gap, not an office gap: the office is served, so the failure names the
- * source (by its product label) and carries no family-member workaround. The reason stays
+ * The US claims source does not hold this publication. A holding gap, not an
+ * office gap: the office is served, so the failure names the source (by its
+ * product label) and carries no family-member workaround. The reason stays
  * `no_source` (the frozen values).
+ *
+ * When the host can say why (`miss`, the backend's publication index), the
+ * failure says it in fields beside the reason (additive, ADR 0014) and in the
+ * message: `holding` tells "too new for this edition" from "not in the source",
+ * `coveredThrough` is the date the edition's US claims stop at, and for a
+ * too-new grant `preGrantPublication` names the publication to read instead.
  */
-function notHeld(docId: string, section: string): ProviderReadFailure {
+function notHeld(docId: string, section: string, miss?: UsClaimsMiss): ProviderReadFailure {
+	const base = `${textSourceLabel('bigquery')} does not hold ${section} for publication ${docId}.`;
+	if (!miss) return fulltextFailure('no_source', base);
+	return fulltextFailure('no_source', `${base}${missSentences(miss)}`, undefined, undefined, {
+		...(miss.coverage ?? {}),
+		holding: miss.holding,
+		...(miss.publicationDate ? { publicationDate: miss.publicationDate } : {}),
+		...(miss.preGrantPublication ? { preGrantPublication: miss.preGrantPublication } : {}),
+	});
+}
+
+/** The holding fields a not-held failure carries beside `reason`. */
+export type UsClaimsHolding = Partial<UsClaimsCoverage> & Omit<UsClaimsMiss, 'coverage'>;
+
+/** The miss as short sentences: the date, the coverage, and the next step. */
+function missSentences(miss: UsClaimsMiss): string {
+	const { coverage, publicationDate, preGrantPublication: preGrant } = miss;
+	if (!coverage?.coveredThrough) {
+		return coverage ? ` The source is edition ${coverage.asOf}; the date its US claims are covered through is not known now.` : '';
+	}
+	const covered = `The US claims of edition ${coverage.asOf} are covered through ${coverage.coveredThrough}`;
+	if (miss.holding === 'not_held') {
+		return (publicationDate ? ` It was published on ${publicationDate}. ` : ' ') +
+			`${covered}, and this publication is not after that date: the source does not have its claims. ` +
+			`Check the number and the kind code.`;
+	}
+	const why = publicationDate
+		? ` It was published on ${publicationDate}. ${covered}: the publication is too new for this edition.`
+		: ` Its number is above the last number on the covered dates. ${covered}: the publication is too new for this edition.`;
+	const next = preGrant
+		? preGrant.claimsHeld
+			? ` Its pre-grant publication is ${preGrant.publicationNumber}, and its claims are held: call ${TEXT_SECTION_TOOL.claims} with that number.`
+			: ` Its pre-grant publication is ${preGrant.publicationNumber}, but its claims are not held.`
+		: ` If it is a grant, find the pre-grant publication of the same application (US20…A1) with ${FAMILY_MEMBER_WORKAROUND.tool}, ` +
+			`and call ${TEXT_SECTION_TOOL.claims} with that number.`;
+	return `${why}${next} The claims of a pre-grant publication can differ from the granted claims.`;
+}
+
+/**
+ * The office has a text source, but not for this section (US description: the
+ * US source holds claims only). The same code and reason as an office without
+ * text, and the same structured workaround, but the message must not send the
+ * agent to "the US member" for a text the US source does not serve.
+ */
+function sectionNotServed(country: string, docId: string, section: TextSection): ProviderReadFailure {
+	const workaround: FulltextWorkaround = { tool: FAMILY_MEMBER_WORKAROUND.tool, note: familyMemberWorkaroundNote() };
+	const servedSections = (Object.keys(TEXT_OFFICE_COVERAGE) as TextSection[])
+		.filter(other => textSourceFor(other, country) !== null);
+	const withSection = TEXT_OFFICE_COVERAGE[section].map(row => row.office);
 	return fulltextFailure(
 		'no_source',
-		`${textSourceLabel('bigquery')} does not hold ${section} for publication ${docId}.`,
+		`${country} ${section} is not served: no source holds it for ${docId}. This is not a fault of the number. ` +
+			`${country} ${officeList(servedSections)} ${servedSections.length === 1 && servedSections[0] !== 'claims' ? 'is' : 'are'} served: ` +
+			`call ${officeList(servedSections.map(served => TEXT_SECTION_TOOL[served]))} with this number. ` +
+			`For the ${section}, call ${workaround.tool} to find the ${officeList(withSection, 'or')} member of the family, ` +
+			`then read the ${section} of that member. The limits are in the workaround field beside this message.`,
+		workaround,
 	);
 }
 
@@ -136,6 +198,7 @@ function fulltextFailure(
 	message: string,
 	workaround?: FulltextWorkaround,
 	paidRoute?: PaidTextRoute,
+	holding?: UsClaimsHolding,
 ): ProviderReadFailure {
 	return {
 		ok: false,
@@ -153,6 +216,10 @@ function fulltextFailure(
 				// Additive: present only when this host has no source for the pair and the
 				// table names a paid route (the backend's tool over the FlowLeap MCP row).
 				...(paidRoute ? { paidRoute } : {}),
+				// Additive: present only when the US claims source says why it does not
+				// hold the publication (`source`, `asOf`, `coveredThrough`, `holding`,
+				// `publicationDate`, `preGrantPublication`).
+				...(holding ?? {}),
 			},
 		},
 	};
@@ -182,7 +249,12 @@ export interface EuroPctFallback {
 	note: string;
 }
 
-export type RoutedClaims = ClaimsResponse & { fallback?: EuroPctFallback };
+/**
+ * `source`, `asOf` and `coveredThrough` are on a US answer only, when the host's
+ * US claims source says what it covers (additive): the source, its edition, and
+ * the publication date its US claims are covered through.
+ */
+export type RoutedClaims = ClaimsResponse & { fallback?: EuroPctFallback } & Partial<UsClaimsCoverage>;
 export type RoutedDescription = DescriptionData & { fallback?: EuroPctFallback };
 
 /** An EP publication request: the number and the kind code as typed ('' when none was given). */
@@ -307,13 +379,17 @@ export async function getClaimsRouted(
 	if (source === 'bigquery') {
 		const res = await readUsFulltext(ctx, docId);
 		if (res.ok) {
-			return { ok: true, cached: false, data: { docId: res.data.publicationNumber, lang: 'en', claims: res.data.claims } };
+			return {
+				ok: true,
+				cached: false,
+				data: { docId: res.data.publicationNumber, lang: 'en', claims: res.data.claims, ...(res.data.coverage ?? {}) },
+			};
 		}
 		if (res.reason === 'disabled') {
 			return ctx.host.usFulltext === undefined ? noHostSource(docId, 'claims', country) : notConfigured(docId, 'claims');
 		}
 		if (res.reason === 'not_found') {
-			return notHeld(docId, 'claims');
+			return notHeld(docId, 'claims', res.miss);
 		}
 	}
 	return unavailable(country || '??', docId, 'claims');
@@ -334,6 +410,10 @@ export async function getDescriptionRouted(
 
 	if (textSourceFor('description', country) === 'epo_ops') {
 		return withEuroPctFallback<RoutedDescription>(ctx, docId, 'description', id => getOpsDescription(ctx, id, language));
+	}
+	// An office with claims and no description (US): say that, not "no source for the office".
+	if (servedTextOffices().includes(country)) {
+		return sectionNotServed(country, docId, 'description');
 	}
 	return unavailable(country || '??', docId, 'description');
 }

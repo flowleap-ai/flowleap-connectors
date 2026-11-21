@@ -53,6 +53,8 @@ export type {
 	PublicationIndexQuery,
 	PublicationIndexItem,
 	PublicationIndexPage,
+	UsClaimsCoverage,
+	UsClaimsMiss,
 	UsFulltext,
 	UsFulltextResult,
 	ConnectorSettings,

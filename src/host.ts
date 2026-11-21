@@ -149,23 +149,56 @@ export interface ConnectorOcr {
 	}>;
 }
 
+/**
+ * What the host's US claims source covers. `asOf` is the edition of the source
+ * (its export date). `coveredThrough` is the last publication date (YYYY-MM-DD)
+ * up to which the edition holds US claims: the source adds full text months
+ * after the bibliographic record, so it is earlier than `asOf`. Absent when
+ * the host does not know it.
+ */
+export interface UsClaimsCoverage {
+	source: 'publication_index';
+	asOf: string;
+	coveredThrough?: string;
+}
+
 /** A US publication's claims from the host's full-text source. */
 export interface UsFulltext {
-	/** The source's own publication number, e.g. the BigQuery DOCDB form "US-2026069159-A1". */
+	/** The source's own publication number, e.g. the DOCDB form "US-2026069159-A1". */
 	publicationNumber: string;
 	/** Individual claims (best-effort split), or [] when unavailable. */
 	claims: string[];
+	/** What the source covers, when the host knows it. Additive. */
+	coverage?: UsClaimsCoverage;
+}
+
+/**
+ * Why the source holds no claims for a US publication it could key:
+ *  - `newer_than_coverage`: published after `coverage.coveredThrough` (a later
+ *    edition will hold it);
+ *  - `not_held`: on or before that date (or the date is not known) and not in
+ *    the source.
+ * `publicationDate` when the source lists the publication. `preGrantPublication`
+ * for a too-new grant whose application's pre-grant publication the source
+ * lists, with whether its claims are held.
+ */
+export interface UsClaimsMiss {
+	coverage?: UsClaimsCoverage;
+	holding: 'newer_than_coverage' | 'not_held';
+	publicationDate?: string;
+	preGrantPublication?: { publicationNumber: string; publicationDate?: string; claimsHeld: boolean };
 }
 
 /**
  * What the US full-text source answers: the claims, or why not. `disabled`
  * is the source switched off (the router answers `not_configured`);
  * `not_us` a non-US number; `no_key` a US number the source cannot key (a
- * design, plant or reissue series); `not_found` a US number it does not hold.
+ * design, plant or reissue series); `not_found` a US number it does not hold,
+ * with `miss` when the host can say why.
  */
 export type UsFulltextResult =
 	| { ok: true; data: UsFulltext }
-	| { ok: false; reason: 'disabled' | 'not_us' | 'no_key' | 'not_found' };
+	| { ok: false; reason: 'disabled' | 'not_us' | 'no_key' | 'not_found'; miss?: UsClaimsMiss };
 
 /**
  * The US full-text capability (ADR 0019 C2a): the text tier's BigQuery arm

@@ -47,6 +47,125 @@ describe('fulltext router', () => {
 		expect(res.ok && res.data).toEqual({ docId: 'US-2026069159-A1', lang: 'en', claims: ['1. a', '2. b'] });
 	});
 
+	it('carries the coverage of the US claims source on a US answer, and nothing on a host that does not say it', async () => {
+		usFulltext.mockResolvedValue({
+			ok: true,
+			data: {
+				publicationNumber: 'US-12606000-B2',
+				claims: ['1. a'],
+				coverage: { source: 'publication_index', asOf: '2026-09-23', coveredThrough: '2026-04-21' },
+			},
+		});
+		const res = await getClaimsRouted('US12606000B2');
+		expect(res.ok && res.data).toEqual({
+			docId: 'US-12606000-B2',
+			lang: 'en',
+			claims: ['1. a'],
+			source: 'publication_index',
+			asOf: '2026-09-23',
+			coveredThrough: '2026-04-21',
+		});
+	});
+
+	describe('a US publication the source does not hold says why', () => {
+		const coverage = { source: 'publication_index' as const, asOf: '2026-09-23', coveredThrough: '2026-04-21' };
+
+		it('too new, with the pre-grant publication whose claims are held', async () => {
+			usFulltext.mockResolvedValue({
+				ok: false,
+				reason: 'not_found',
+				miss: {
+					coverage,
+					holding: 'newer_than_coverage',
+					publicationDate: '2026-04-28',
+					preGrantPublication: { publicationNumber: 'US20230312237A1', publicationDate: '2023-10-05', claimsHeld: true },
+				},
+			});
+			const res = await getClaimsRouted('US12612000B2');
+			expect(res.ok).toBe(false);
+			if (res.ok) return;
+			// The code, the status and the reason do not change (ADR 0014): the new fields are additive.
+			expect(res.status).toBe(404);
+			expect(res.body.error).toMatchObject({
+				code: 'FULLTEXT_UNAVAILABLE',
+				reason: 'no_source',
+				holding: 'newer_than_coverage',
+				source: 'publication_index',
+				asOf: '2026-09-23',
+				coveredThrough: '2026-04-21',
+				publicationDate: '2026-04-28',
+				preGrantPublication: { publicationNumber: 'US20230312237A1', publicationDate: '2023-10-05', claimsHeld: true },
+			});
+			expect(res.body.error).not.toHaveProperty('workaround');
+			const message = res.body.error.message as string;
+			expect(message).toContain('published on 2026-04-28');
+			expect(message).toContain('covered through 2026-04-21');
+			expect(message).toContain('too new for this edition');
+			expect(message).toContain('US20230312237A1');
+			expect(message).toContain('can differ from the granted claims');
+			expect(message).not.toContain('BigQuery');
+		});
+
+		it('too new and not listed: the number says so, and the message names the route to the pre-grant publication', async () => {
+			usFulltext.mockResolvedValue({ ok: false, reason: 'not_found', miss: { coverage, holding: 'newer_than_coverage' } });
+			const res = await getClaimsRouted('US12749911B2');
+			if (res.ok) throw new Error('expected a failure');
+			expect(res.body.error).toMatchObject({ reason: 'no_source', holding: 'newer_than_coverage', coveredThrough: '2026-04-21' });
+			expect(res.body.error).not.toHaveProperty('publicationDate');
+			expect(res.body.error).not.toHaveProperty('preGrantPublication');
+			expect(res.body.error.message).toContain('above the last number on the covered dates');
+			expect(res.body.error.message).toContain('get_family');
+		});
+
+		it('not after the covered-through date: not held, check the number', async () => {
+			usFulltext.mockResolvedValue({ ok: false, reason: 'not_found', miss: { coverage, holding: 'not_held', publicationDate: '2019-05-07' } });
+			const res = await getClaimsRouted('US10279999B2');
+			if (res.ok) throw new Error('expected a failure');
+			expect(res.body.error).toMatchObject({ reason: 'no_source', holding: 'not_held', publicationDate: '2019-05-07' });
+			expect(res.body.error.message).toContain('not after that date');
+			expect(res.body.error.message).toContain('Check the number and the kind code');
+			expect(res.body.error.message).not.toContain('too new');
+		});
+
+		it('says no date when the host does not know the covered-through date', async () => {
+			usFulltext.mockResolvedValue({
+				ok: false,
+				reason: 'not_found',
+				miss: { coverage: { source: 'publication_index', asOf: '2026-09-23' }, holding: 'not_held' },
+			});
+			const res = await getClaimsRouted('US12612000B2');
+			if (res.ok) throw new Error('expected a failure');
+			expect(res.body.error).toMatchObject({ holding: 'not_held', asOf: '2026-09-23' });
+			expect(res.body.error).not.toHaveProperty('coveredThrough');
+			expect(res.body.error.message).toContain('is not known now');
+		});
+	});
+
+	it('says that US description is not served and that US claims are, without sending the agent to "the US member"', async () => {
+		const res = await getDescriptionRouted('US12612000B2');
+		expect(res.ok).toBe(false);
+		if (res.ok) return;
+		expect(res.status).toBe(404);
+		expect(res.body.error.code).toBe('FULLTEXT_UNAVAILABLE');
+		expect(res.body.error.reason).toBe('no_source');
+		expect(res.body.error.workaround).toMatchObject({ tool: 'get_family' });
+		const message = res.body.error.message as string;
+		expect(message).toContain('US description is not served');
+		expect(message).toContain('US claims are served: call get_claims');
+		expect(message).toContain('the EP or WO member');
+		expect(message).not.toContain('EP, WO or US member');
+		// No coverage date: the gap is the section, not the edition.
+		expect(res.body.error).not.toHaveProperty('holding');
+		expect(usFulltext).not.toHaveBeenCalled();
+		expect(opsDescription).not.toHaveBeenCalled();
+	});
+
+	it('keeps the office answer for a description of an office with no text at all', async () => {
+		const res = await getDescriptionRouted('DE102004001234A1');
+		if (res.ok) throw new Error('expected a failure');
+		expect(res.body.error.message).toContain('No full-text source serves description for DE publication');
+	});
+
 	// B6: the disabled-vs-not_found distinction is the point of these tests, so
 	// they assert on the structured `reason` field (never message text).
 	it("names the backend's get_claims over the FlowLeap MCP row when the host has no US full-text source at all", async () => {

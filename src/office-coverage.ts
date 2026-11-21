@@ -3,8 +3,9 @@
  *
  *  "Office coverage" is a property of a tool: the offices it answers for, and
  *  from which source. The text tools (get_claims, get_description,
- *  get_fulltext) serve two offices from EPO OPS and US claims from the
- *  BigQuery full-text table. Every other office, and US description, has no
+ *  get_fulltext) serve two offices from EPO OPS and US claims from FlowLeap's
+ *  own US full-text service (the publication index since ADR 0026, covered
+ *  through a date that `server_info` and every US answer say). Every other office, and US description, has no
  *  text source: the router answers FULLTEXT_UNAVAILABLE with reason
  *  `no_source`. ADR 0024 decided that no new source is added until a customer
  *  names an office, so a served sentence must not call an office "pending".
@@ -28,7 +29,13 @@
 /** A full-text section the router serves. */
 export type TextSection = 'claims' | 'description';
 
-/** A text source, named as `server_info` names its providers. */
+/**
+ * A text source, named as `server_info` names its providers. `bigquery` is the
+ * id of FlowLeap's own US full-text service in this table. Since ADR 0026 the
+ * backend reads that service from the publication index; the id did not change
+ * (a served value, ADR 0014), and `server_info` names the source a server
+ * really reads (`officeCoverageBlock`).
+ */
 export type TextSource = 'epo_ops' | 'bigquery';
 
 /** One office that a section is served for, and the source that serves it. */
@@ -248,9 +255,30 @@ export function familyMemberWorkaroundParagraph(): string {
 		`Share of A filings ${workaround.filingYears} whose family has such a member (${workaround.dataEdition}): ${shares}.`;
 }
 
-/** One row of the `server_info` office-coverage block: a BigQuery row says whether the server has it configured. */
-export interface OfficeCoverageRow extends OfficeTextSource {
+/**
+ * What a host's US claims source is, when it is the publication index (ADR 0026):
+ * its edition (`asOf`) and the publication date its US claims are covered through.
+ * The dates are absent when the host cannot read them now.
+ */
+export interface UsClaimsSourceInfo {
+	source: 'publication_index';
+	asOf?: string;
+	coveredThrough?: string;
+}
+
+/**
+ * One row of the `server_info` office-coverage block. A FlowLeap US full-text row
+ * says whether the server has it configured, and names the source that serves it
+ * on this server: `publication_index` with `asOf` and `coveredThrough`, or
+ * `bigquery` (the fallback while no index is configured, and the id on a server
+ * with neither).
+ */
+export interface OfficeCoverageRow {
+	office: string;
+	source: TextSource | UsClaimsSourceInfo['source'];
 	configured?: boolean;
+	asOf?: string;
+	coveredThrough?: string;
 }
 
 /** The `officeCoverage` block `server_info` serves (additive, ADR 0014). */
@@ -267,16 +295,28 @@ export interface OfficeCoverageBlock {
 
 /**
  * The office coverage of the text tools as data, for `server_info`. It is a
- * configured-capability statement: a BigQuery row carries `configured` from
- * the US full-text flag. An EPO OPS row carries no flag, because a forwarded
- * or stored Patent-Data Key serves EP and WO text whether or not the server
- * has House keys.
+ * configured-capability statement: a FlowLeap US full-text row carries
+ * `configured` from the US full-text flag (`bigqueryConfigured`: any US claims
+ * source). With `usClaims` (the server reads US claims from the publication
+ * index) the row names that source and its two dates; without it the row is
+ * the BigQuery one, which is the truth for a server on the fallback. An EPO
+ * OPS row carries no flag, because a forwarded or stored Patent-Data Key
+ * serves EP and WO text whether or not the server has House keys.
  */
-export function officeCoverageBlock(flags: { bigqueryConfigured: boolean }): OfficeCoverageBlock {
+export function officeCoverageBlock(flags: { bigqueryConfigured: boolean; usClaims?: UsClaimsSourceInfo }): OfficeCoverageBlock {
+	const usClaimsRow = (row: OfficeTextSource): OfficeCoverageRow => {
+		const index = flags.usClaims;
+		if (!index) return { ...row, configured: flags.bigqueryConfigured };
+		return {
+			office: row.office,
+			source: index.source,
+			configured: flags.bigqueryConfigured,
+			...(index.asOf ? { asOf: index.asOf } : {}),
+			...(index.coveredThrough ? { coveredThrough: index.coveredThrough } : {}),
+		};
+	};
 	const rows = (section: TextSection): OfficeCoverageRow[] =>
-		TEXT_OFFICE_COVERAGE[section].map(row =>
-			row.source === 'bigquery' ? { ...row, configured: flags.bigqueryConfigured } : { ...row }
-		);
+		TEXT_OFFICE_COVERAGE[section].map(row => (row.source === 'bigquery' ? usClaimsRow(row) : { ...row }));
 	return {
 		get_claims: rows('claims'),
 		get_description: rows('description'),

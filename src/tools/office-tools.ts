@@ -409,6 +409,11 @@ const definitions: ToolDefinition[] = [
 				docId: data.docId, claims, totalClaims: data.unsegmentedText ? null : claims.length, language: data.lang,
 				...(data.unsegmentedText ? { unsegmentedText: data.unsegmentedText } : {}),
 				...(data.fallback ? { fallback: data.fallback } : {}),
+				// US claims only, additive: the source, its edition, and the publication date
+				// the edition's US claims are covered through (earlier than the edition date).
+				...(data.source ? { source: data.source } : {}),
+				...(data.asOf ? { asOf: data.asOf } : {}),
+				...(data.coveredThrough ? { coveredThrough: data.coveredThrough } : {}),
 			}, 'claims'), data.lang);
 		},
 	}),

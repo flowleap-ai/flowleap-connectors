@@ -12,6 +12,7 @@ import {
 	familyMemberWorkaroundParagraph,
 	familyMemberWorkaroundNote,
 	paidTextRoute,
+	officeCoverageBlock,
 } from './office-coverage.js';
 
 // The module is the ONE place that says which office has text (ADR 0024).
@@ -139,5 +140,38 @@ describe('the paid text route (ADR 0019 decision 3)', () => {
 		// US description: the table has no source at all (the BigQuery table is claims-only).
 		expect(paidTextRoute('description', 'US', 'US5135330A')).toBeNull();
 		expect(paidTextRoute('claims', 'JP', 'JP2020000001A')).toBeNull();
+	});
+});
+
+describe('officeCoverageBlock: the US claims row names the source the server reads', () => {
+	const usRow = (block: ReturnType<typeof officeCoverageBlock>) => block.get_claims.find(row => row.office === 'US');
+
+	it('the publication index, with its edition and the covered-through date', () => {
+		const block = officeCoverageBlock({
+			bigqueryConfigured: true,
+			usClaims: { source: 'publication_index', asOf: '2026-09-23', coveredThrough: '2026-04-21' },
+		});
+		expect(usRow(block)).toEqual({
+			office: 'US',
+			source: 'publication_index',
+			configured: true,
+			asOf: '2026-09-23',
+			coveredThrough: '2026-04-21',
+		});
+		// The OPS rows do not change.
+		expect(block.get_claims.filter(row => row.office !== 'US')).toEqual([
+			{ office: 'EP', source: 'epo_ops' },
+			{ office: 'WO', source: 'epo_ops' },
+		]);
+	});
+
+	it('the index with dates the server cannot read now: the source, no dates', () => {
+		const block = officeCoverageBlock({ bigqueryConfigured: true, usClaims: { source: 'publication_index' } });
+		expect(usRow(block)).toEqual({ office: 'US', source: 'publication_index', configured: true });
+	});
+
+	it('no index: the BigQuery fallback row, as before', () => {
+		expect(usRow(officeCoverageBlock({ bigqueryConfigured: true }))).toEqual({ office: 'US', source: 'bigquery', configured: true });
+		expect(usRow(officeCoverageBlock({ bigqueryConfigured: false }))).toEqual({ office: 'US', source: 'bigquery', configured: false });
 	});
 });
