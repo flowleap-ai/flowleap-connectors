@@ -1,0 +1,281 @@
+/*---------------------------------------------------------------------------------------------
+ *  Bounded default answers for the four tools whose whole answer is too large
+ *  to read in a chat (get_family, get_legal_status, get_application_documents,
+ *  get_us_application / get_us_grant).
+ *
+ *  Measured on the CRISPR family (EP2784162B1, US application 13/842,859),
+ *  compact JSON: get_family 236 KB, get_application_documents 263 KB,
+ *  get_us_application 223 KB, get_legal_status 41 KB. An MCP client writes an
+ *  answer of that size to a file and the model does not read it.
+ *
+ *  The pattern is the one examiner_baseline uses: a bounded default, the true
+ *  totals beside it, and a parameter that returns the rest. Every function
+ *  here is pure and slices the value AFTER the cache read, so the cached
+ *  entries keep the whole data and no shape version changes.
+ *--------------------------------------------------------------------------------------------*/
+
+import type { FamilyResponse, LegalEvent, LegalResponse } from '../ops/types.js';
+import type { RepresentativeMember } from '../representative-publication.js';
+import type { ODPDocumentRecord, ODPDocumentsResponse } from '../uspto-odp/documents.js';
+import type { ODPApplicationRecord, ODPSearchResponse } from '../uspto-odp/patent-search.js';
+
+/** The largest page a caller can ask for, on every paged tool here. */
+export const ANSWER_MAX_LIMIT = 1000;
+
+/** The first `limit` rows after `offset`. */
+function page<T>(rows: readonly T[], limit: number, offset: number): T[] {
+	return rows.slice(offset, offset + limit);
+}
+
+/** Count rows by a key, largest count first, then by key. */
+function countBy<T>(rows: readonly T[], keyOf: (row: T) => string | null | undefined): Record<string, number> {
+	const counts = new Map<string, number>();
+	for (const row of rows) {
+		const key = keyOf(row);
+		if (!key) continue;
+		counts.set(key, (counts.get(key) ?? 0) + 1);
+	}
+	return Object.fromEntries([...counts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])));
+}
+
+// ============================================================================
+// get_family
+// ============================================================================
+
+export const FAMILY_DEFAULT_LIMIT = 100;
+export type FamilyView = 'summary' | 'full';
+
+/** Each option that is absent takes the default of the tool's schema. */
+export interface FamilyAnswerOptions {
+	view?: FamilyView;
+	limit?: number;
+	offset?: number;
+	/** Two-letter office code; only the members and rows of that office. */
+	country?: string;
+}
+
+/** The office of a family member: the country code of its number. */
+function officeOfRepresentative(member: RepresentativeMember): string | null {
+	const number = member.representativePublication ?? member.application ?? member.publications[0];
+	const match = typeof number === 'string' ? /^[A-Za-z]{2}/.exec(number) : null;
+	return match ? match[0].toUpperCase() : null;
+}
+
+/**
+ * The get_family answer.
+ *
+ * `summary` (the default): the member list (`representatives.members`, one
+ * entry per application) as one page, no row list. `full`: the answer as it
+ * was before the bounded default, every member and every row. Both carry
+ * `countries` (members per office, the whole family) and the totals, so a
+ * reader of one page knows the size of the family and where it is.
+ */
+export function familyAnswer(family: FamilyResponse, options: FamilyAnswerOptions = {}) {
+	const view = options.view ?? 'summary';
+	const limit = options.limit ?? FAMILY_DEFAULT_LIMIT;
+	const country = options.country?.toUpperCase();
+	// A hosted copy or an older cached entry can lack either list: it then counts as empty.
+	const allMembers = family.representatives?.members ?? [];
+	const allRows = family.members ?? [];
+	const matched = country ? allMembers.filter((m) => officeOfRepresentative(m) === country) : allMembers;
+	const matchedRows = country ? allRows.filter((row) => row.country?.toUpperCase() === country) : allRows;
+	const full = view === 'full';
+	const offset = full ? 0 : (options.offset ?? 0);
+	const members = full ? matched : page(matched, limit, offset);
+	const rows = full ? matchedRows : [];
+
+	const { members: _rowList, representatives, ...rest } = family;
+	return {
+		...rest,
+		view,
+		...(country ? { country } : {}),
+		countries: countBy(allMembers, officeOfRepresentative),
+		...(full && family.members ? { members: rows } : {}),
+		...(representatives ? { representatives: { ...representatives, members } } : {}),
+		representativesTotal: matched.length,
+		representativesReturned: members.length,
+		offset,
+		recordsTotal: matchedRows.length,
+		recordsReturned: rows.length,
+		...(offset + members.length < matched.length
+			? {
+					next:
+						`This answer holds ${members.length} of ${matched.length} family members (applications). ` +
+						`Call again with offset=${offset + members.length} for the next page, with country=<office> for one office, ` +
+						'or with view="full" for every member and every row.',
+				}
+			: {}),
+	};
+}
+
+// ============================================================================
+// get_legal_status
+// ============================================================================
+
+export const LEGAL_STATUS_DEFAULT_LIMIT = 50;
+
+/**
+ * One legal event with `eventDate`: the date of the event itself (OPS L007EP,
+ * which the payload already carries as `gazette.date`). `date` is the date the
+ * EPO created or last changed the RECORD (L019EP) and can be years later: an
+ * agent that reads `date` as the event date reports a 2015 grant as a 2026
+ * event. Where OPS gives no L007EP, `eventDate` repeats `date`.
+ */
+export function withEventDate<E extends Pick<LegalEvent, 'date' | 'gazette'>>(event: E): E & { eventDate: string } {
+	return { ...event, eventDate: event.gazette?.date || event.date };
+}
+
+/**
+ * The legal-status payload: every event with `eventDate`, and the state lists
+ * at the top level. Shared by get_legal_status and get_patent_summary.
+ */
+export function legalStatusPayload(docId: string, data: LegalResponse) {
+	return {
+		docId,
+		events: data.events.map(withEventDate),
+		designatedStates: data.designatedStates,
+		extensionStates: data.extensionStates,
+	};
+}
+
+/** One page of the legal-status payload, with the totals. The state lists are always whole. */
+export function legalStatusPage(docId: string, data: LegalResponse, options: { limit?: number; offset?: number } = {}) {
+	const whole = legalStatusPayload(docId, data);
+	const offset = options.offset ?? 0;
+	const events = page(whole.events, options.limit ?? LEGAL_STATUS_DEFAULT_LIMIT, offset);
+	return {
+		...whole,
+		events,
+		eventsTotal: whole.events.length,
+		eventsReturned: events.length,
+		offset,
+	};
+}
+
+// ============================================================================
+// get_application_documents
+// ============================================================================
+
+export const DOCUMENTS_DEFAULT_LIMIT = 100;
+
+export interface DocumentsAnswerOptions {
+	applicationNumber: string;
+	documentCode?: string;
+	direction?: string;
+	limit: number;
+	offset: number;
+	includeDownloadOptions: boolean;
+}
+
+/**
+ * The IFW document list: one page of compact rows.
+ *
+ * `downloadOptionBag` is half the bytes of the whole list and an agent does not
+ * need it (read_application_document takes the documentIdentifier), so a row
+ * carries it only on request. `documentCodes` counts every document of the
+ * application by code, so a reader of one page knows what a filter would find.
+ */
+export function documentsAnswer(data: ODPDocumentsResponse, options: DocumentsAnswerOptions) {
+	let docs: ODPDocumentRecord[] = data.documentBag;
+	if (options.documentCode) {
+		const wanted = options.documentCode.toUpperCase();
+		docs = docs.filter((d) => d.documentCode?.toUpperCase() === wanted);
+	}
+	if (options.direction) {
+		docs = docs.filter((d) => d.directionCategory === options.direction);
+	}
+	const rows = page(docs, options.limit, options.offset);
+	return {
+		applicationNumber: options.applicationNumber,
+		total: data.count,
+		matched: docs.length,
+		returned: rows.length,
+		offset: options.offset,
+		documentCodes: countBy(data.documentBag, (d) => d.documentCode),
+		documents: rows.map((d) => ({
+			documentIdentifier: d.documentIdentifier,
+			documentCode: d.documentCode,
+			description: d.documentCodeDescriptionText,
+			officialDate: d.officialDate,
+			direction: d.directionCategory,
+			pageCount: d.downloadOptionBag?.find((o) => o.mimeTypeIdentifier === 'PDF')?.pageTotalQuantity,
+			...(options.includeDownloadOptions ? { downloadOptionBag: d.downloadOptionBag } : {}),
+		})),
+	};
+}
+
+// ============================================================================
+// get_us_application / get_us_grant
+// ============================================================================
+
+export type FileWrapperView = 'summary' | 'full';
+
+/**
+ * The file-wrapper lists a summary cuts, with the number of rows it keeps and
+ * the tool that serves the whole list. A path with a dot is a list inside an
+ * object of the record.
+ */
+export const FILE_WRAPPER_SUMMARY_CAPS: ReadonlyArray<{ path: string; keep: number; tool: string }> = [
+	{ path: 'eventDataBag', keep: 10, tool: 'get_transactions' },
+	{ path: 'childContinuityBag', keep: 10, tool: 'get_continuity' },
+	{ path: 'parentContinuityBag', keep: 10, tool: 'get_continuity' },
+	{ path: 'assignmentBag', keep: 5, tool: 'get_assignments' },
+	{ path: 'foreignPriorityBag', keep: 10, tool: 'get_foreign_priority' },
+	{ path: 'recordAttorney.attorneyBag', keep: 3, tool: 'get_attorney' },
+	{ path: 'recordAttorney.powerOfAttorneyBag', keep: 3, tool: 'get_attorney' },
+	{
+		path: 'patentTermAdjustmentData.patentTermAdjustmentHistoryDataBag',
+		keep: 0,
+		tool: 'get_patent_term_adjustment',
+	},
+];
+
+/** One list a summary cut: where it is, how many rows it has, how many the answer holds, and the tool for all of them. */
+export interface TruncatedSection {
+	path: string;
+	total: number;
+	returned: number;
+	tool: string;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** One record with its long lists cut; the record given is not changed. */
+function summarizeRecord(record: ODPApplicationRecord, truncated: TruncatedSection[]): ODPApplicationRecord {
+	const out: Record<string, unknown> = { ...record };
+	for (const cap of FILE_WRAPPER_SUMMARY_CAPS) {
+		const [head, tail] = cap.path.split('.');
+		if (tail === undefined) {
+			const list = out[head];
+			if (Array.isArray(list) && list.length > cap.keep) {
+				out[head] = list.slice(0, cap.keep);
+				truncated.push({ path: cap.path, total: list.length, returned: cap.keep, tool: cap.tool });
+			}
+			continue;
+		}
+		const parent = out[head];
+		if (!isRecord(parent)) continue;
+		const list = parent[tail];
+		if (Array.isArray(list) && list.length > cap.keep) {
+			out[head] = { ...parent, [tail]: list.slice(0, cap.keep) };
+			truncated.push({ path: cap.path, total: list.length, returned: cap.keep, tool: cap.tool });
+		}
+	}
+	return out as ODPApplicationRecord;
+}
+
+/**
+ * The file wrapper for the requested view. `full` is the wrapper as ODP gives
+ * it. `summary` keeps every field and cuts the long lists to their first rows
+ * (ODP lists the newest event first); `truncated` names each list that was
+ * cut, its true total and the tool that returns all of it. `truncated` is
+ * empty when the summary is the whole record.
+ */
+export function fileWrapperAnswer(wrapper: ODPSearchResponse, view: FileWrapperView) {
+	if (view === 'full') return { view, ...wrapper };
+	const truncated: TruncatedSection[] = [];
+	const records = wrapper.patentFileWrapperDataBag.map((record) => summarizeRecord(record, truncated));
+	return { view, ...wrapper, patentFileWrapperDataBag: records, truncated };
+}

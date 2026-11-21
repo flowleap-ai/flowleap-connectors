@@ -14,6 +14,7 @@ export type {
 export { toolInputJsonSchema } from './definition.js';
 export { officeTools, patentNumberInput, usApplicationNumberInput, type OfficeToolOptions } from './office-tools.js';
 export { ocrTool } from './ocr-tool.js';
+export { familyAnswer, legalStatusPage, type FamilyAnswerOptions } from './answer-size.js';
 export {
 	EXAMINER_BASELINE_SHAPE_VERSION,
 	type Baseline,

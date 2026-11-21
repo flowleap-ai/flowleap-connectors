@@ -27,8 +27,18 @@ import { cachedProviderRead } from '../cached-provider-read.js';
 import { ErrorCodes } from '../contract/error-codes.js';
 import { InvalidRangeError, parseCitationsRange } from '../ops/citations-range.js';
 import { registerZeroHitHint } from '../ops/register-hint.js';
-import type { LegalResponse, PriorityClaim } from '../ops/types.js';
+import type { PriorityClaim } from '../ops/types.js';
 import { officeList, shortCoverageSentences, textOfficesOf, textSourceLabel } from '../office-coverage.js';
+import {
+	ANSWER_MAX_LIMIT,
+	DOCUMENTS_DEFAULT_LIMIT,
+	FAMILY_DEFAULT_LIMIT,
+	LEGAL_STATUS_DEFAULT_LIMIT,
+	documentsAnswer,
+	familyAnswer,
+	legalStatusPage,
+	legalStatusPayload,
+} from './answer-size.js';
 import type { ToolContext, ToolDefinition } from './definition.js';
 import { examinerBaselineTool } from './examiner-baseline.js';
 import { patentDocumentReference, withDocumentReference } from './document-reference.js';
@@ -227,25 +237,6 @@ const SEARCH_SYNTAX: Record<string, unknown> = {
  */
 function partialFailureCode(reason: unknown): string {
 	return reason instanceof ToolError ? reason.code : ErrorCodes.INTERNAL_ERROR;
-}
-
-/**
- * The `get_legal_status` payload, shared with `get_patent_summary`'s `legalStatus`
- * section so the two can never drift.
- *
- * `docId` echoes the caller's document id, as the ops route wrapper always did.
- * `designatedStates`/`extensionStates` ride at the TOP level rather than staying buried
- * in the AK/AX events: for an EP filing they are its designated-state coverage, and digging
- * out of the events is exactly the step every caller was getting wrong. Both lists are
- * always present — empty reads as "designates no states", never as "unknown".
- */
-function legalStatusPayload(docId: string, data: LegalResponse) {
-	return {
-		docId,
-		events: data.events,
-		designatedStates: data.designatedStates,
-		extensionStates: data.extensionStates,
-	};
 }
 
 /** The one publication-number input; the backend's image and citation tools extend it too. */
@@ -472,11 +463,30 @@ const definitions: ToolDefinition[] = [
 	}),
 	tool({
 		name: 'get_legal_status',
-		description: 'Legal status events (grants, lapses, oppositions) for a publication number.',
-		input: patentNumberInput,
+		description:
+			'Legal status events (grants, lapses, oppositions) for a publication number. ' +
+			'Each event has three dates: `eventDate` is the date of the event itself (the INPADOC gazette date; use it ' +
+			'when you say when something happened), `date` is the date the EPO created or last changed the record ' +
+			'(it can be years after the event) and `effectiveDate`, where present, is the date the event takes effect. ' +
+			`Events come newest record first, ${LEGAL_STATUS_DEFAULT_LIMIT} per call by default: \`eventsTotal\` is the number of all events, ` +
+			'`eventsReturned` the number in this answer. Use `offset` for the next page or a higher `limit` for more. ' +
+			'`designatedStates` and `extensionStates` are always computed from all events.',
+		input: patentNumberInput.extend({
+			limit: z
+				.number()
+				.int()
+				.min(1)
+				.max(ANSWER_MAX_LIMIT)
+				.default(LEGAL_STATUS_DEFAULT_LIMIT)
+				.describe(`Events per answer (default ${LEGAL_STATUS_DEFAULT_LIMIT}, max ${ANSWER_MAX_LIMIT}). eventsTotal gives the number of all events.`),
+			offset: z.number().int().min(0).default(0).describe('Events to skip, for the next page.'),
+		}),
 		access: 'epoOps',
 		handler: async (input, ctx) =>
-			legalStatusPayload(input.patent_number, unwrapRead(await ctx.connectors.ops.getLegalStatus(input.patent_number))),
+			legalStatusPage(input.patent_number, unwrapRead(await ctx.connectors.ops.getLegalStatus(input.patent_number)), {
+				limit: input.limit,
+				offset: input.offset,
+			}),
 	}),
 	tool({
 		name: 'get_register_events',
@@ -663,7 +673,10 @@ const definitions: ToolDefinition[] = [
 		name: 'get_application_documents',
 		annotations: { title: 'List US file-wrapper documents' },
 		description:
-			'List the USPTO Image File Wrapper (IFW) documents of a US application — office actions, applicant responses, claims, notices — as compact records with documentIdentifier, document code, description, date, direction, and page count. Filter by document_code (e.g. CTNF non-final rejection, CTFR final rejection, NOA allowance, CLM claims, REM remarks) or direction (INCOMING = applicant→office, OUTGOING = office→applicant). Feed a documentIdentifier to read_application_document to get the document text.',
+			'List the USPTO Image File Wrapper (IFW) documents of a US application — office actions, applicant responses, claims, notices — as compact records with documentIdentifier, document code, description, date, direction, and page count. Filter by document_code (e.g. CTNF non-final rejection, CTFR final rejection, NOA allowance, CLM claims, REM remarks) or direction (INCOMING = applicant→office, OUTGOING = office→applicant). Feed a documentIdentifier to read_application_document to get the document text. ' +
+			`The answer holds ${DOCUMENTS_DEFAULT_LIMIT} documents by default, newest first: \`total\` counts all documents of the application, \`matched\` those that pass the filters, \`returned\` those in this answer; use \`offset\` for the next page or a higher \`limit\`. ` +
+			'`documentCodes` counts all documents by code, so you can select a filter. ' +
+			'The per-document download URLs (`downloadOptionBag`) are not in the default answer; set include_download_options=true to get them.',
 		input: z.object({
 			application_number: flexibleId(4).describe('USPTO application number, e.g. 16123456'),
 			document_code: z
@@ -671,12 +684,24 @@ const definitions: ToolDefinition[] = [
 				.optional()
 				.describe('Filter by USPTO document code, e.g. CTNF, CTFR, NOA, CLM, REM'),
 			direction: z.enum(['INCOMING', 'OUTGOING']).optional(),
+			limit: z
+				.number()
+				.int()
+				.min(1)
+				.max(ANSWER_MAX_LIMIT)
+				.default(DOCUMENTS_DEFAULT_LIMIT)
+				.describe(`Documents per answer (default ${DOCUMENTS_DEFAULT_LIMIT}, max ${ANSWER_MAX_LIMIT}). \`matched\` gives the number that pass the filters.`),
+			offset: z.number().int().min(0).default(0).describe('Documents to skip, for the next page.'),
+			include_download_options: z
+				.boolean()
+				.default(false)
+				.describe('true: each document also carries downloadOptionBag (the USPTO download URLs per format). About twice the bytes.'),
 		}),
 		access: 'usptoOdp',
 		handler: async (input, ctx) => {
 			// The listing mutates as prosecution proceeds (new documents arrive),
-			// so it rides the modest lookup TTL; filters below run on the
-			// mutation-safe copy, never on the cached entry.
+			// so it rides the modest lookup TTL. The filters and the page run on
+			// the mutation-safe copy, never on the cached entry (./answer-size.ts).
 			const data = await cachedOdpRead(
 				ctx,
 				'odp-documents',
@@ -684,31 +709,14 @@ const definitions: ToolDefinition[] = [
 				ODP_LOOKUP_TTL,
 				() => ctx.connectors.odp.getODPApplicationDocuments(input.application_number)
 			);
-			let docs = data.documentBag;
-			if (input.document_code) {
-				const wanted = input.document_code.toUpperCase();
-				docs = docs.filter((d) => d.documentCode?.toUpperCase() === wanted);
-			}
-			if (input.direction) {
-				docs = docs.filter((d) => d.directionCategory === input.direction);
-			}
-			return {
+			return documentsAnswer(data, {
 				applicationNumber: input.application_number,
-				total: data.count,
-				returned: docs.length,
-				documents: docs.map((d) => ({
-					documentIdentifier: d.documentIdentifier,
-					documentCode: d.documentCode,
-					description: d.documentCodeDescriptionText,
-					officialDate: d.officialDate,
-					direction: d.directionCategory,
-					pageCount: d.downloadOptionBag?.find((o) => o.mimeTypeIdentifier === 'PDF')
-						?.pageTotalQuantity,
-					// Kept whole: the CLI's `uspto documents` renderer shows the
-					// download options (#276; compaction loses nothing a caller renders).
-					downloadOptionBag: d.downloadOptionBag,
-				})),
-			};
+				documentCode: input.document_code,
+				direction: input.direction,
+				limit: input.limit,
+				offset: input.offset,
+				includeDownloadOptions: input.include_download_options,
+			});
 		},
 	}),
 	tool({
@@ -964,14 +972,47 @@ const definitions: ToolDefinition[] = [
 			'Cite `publication` on every member. `docdbApplication` and the deprecated `number` carry DOCDB\'s ' +
 			'application format on application and priority members, which for US reads like a filing number ' +
 			'and is not one ("US10374408 (A)" is USPTO application 12/103,744) — never print either as a ' +
-			'filing or priority number (#419).',
+			'filing or priority number (#419). ' +
+			`THE DEFAULT ANSWER IS A SUMMARY (view="summary"): \`representatives.members\` holds the first ${FAMILY_DEFAULT_LIMIT} members ` +
+			'(`representativesTotal` is the number of all members, `representativesReturned` the number in this answer; ' +
+			'`offset` gives the next page), `countries` counts the members of the whole family by office, and the row list `members` is ' +
+			'not included. Set country (e.g. "US") to get only the members of one office. Set view="full" to get every member ' +
+			'and the `members` row list in one answer; for a large family that answer can be more than 200 KB.',
 		input: z.object({
 			patent_number: flexibleId(2).describe(
 				'Publication number, e.g. EP1000000, US10123456, WO2020123456'
 			),
+			view: z
+				.enum(['summary', 'full'])
+				.default('summary')
+				.describe(
+					'summary (default): one page of the member list (representatives.members) and the counts, no row list. ' +
+						'full: every member and the `members` row list (publication, application and priority rows).'
+				),
+			country: z
+				.string()
+				.regex(/^[A-Za-z]{2}$/)
+				.optional()
+				.describe('Two-letter office code, e.g. US, EP, JP, WO: only the members (and, in the full view, the rows) of that office.'),
+			limit: z
+				.number()
+				.int()
+				.min(1)
+				.max(ANSWER_MAX_LIMIT)
+				.default(FAMILY_DEFAULT_LIMIT)
+				.describe(`Members per answer in the summary view (default ${FAMILY_DEFAULT_LIMIT}, max ${ANSWER_MAX_LIMIT}). representativesTotal gives the number of all members.`),
+			offset: z.number().int().min(0).default(0).describe('Members to skip in the summary view, for the next page.'),
 		}),
 		access: 'epoOps',
-		handler: async (input, ctx) => unwrapRead(await ctx.connectors.ops.getFamily(input.patent_number)),
+		// The page is cut from the cached whole family (./answer-size.ts), so every
+		// view and every page of one family is one OPS read.
+		handler: async (input, ctx) =>
+			familyAnswer(unwrapRead(await ctx.connectors.ops.getFamily(input.patent_number)), {
+				view: input.view,
+				limit: input.limit,
+				offset: input.offset,
+				country: input.country,
+			}),
 	}),
 
 	// ------------------------------------------------------------- literature

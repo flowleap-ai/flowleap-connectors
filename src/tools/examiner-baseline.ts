@@ -422,7 +422,7 @@ export async function collectBaseline(
 		// Record both budgets before the first read, so the family read counts in the share.
 		shareSpent('epo');
 		shareSpent('uspto');
-		const family = await bounded(run('get_family', { patent_number: publication }, ctx)).catch((error: unknown) => {
+		const family = await bounded(run('get_family', { patent_number: publication, view: 'full' }, ctx)).catch((error: unknown) => {
 			if (error === OUT_OF_TIME) {
 				throw new ToolError(
 					503,

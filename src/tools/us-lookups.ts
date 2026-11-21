@@ -28,6 +28,7 @@ import { cachedProviderRead, UpstreamError } from '../cached-provider-read.js';
 import { ErrorCodes } from '../contract/error-codes.js';
 import { parseEnrichKeys } from '../uspto-odp/enrichment.js';
 import type { ODPApplicationRecord, ODPSearchError, ODPSearchResponse } from '../uspto-odp/patent-search.js';
+import { fileWrapperAnswer } from './answer-size.js';
 import type { ToolContext } from './definition.js';
 // Shared primitives from the leaf module (T09 consolidation, #277) — no
 // registry import cycle. unwrapCachedOdp moved there with the #334 ODP
@@ -108,6 +109,23 @@ const enrichInput = z
 // Accepts numeric JSON and an optional "US" prefix; validates to a bare
 // numeric US patent number. Normalization happens in the preprocess step so
 // the schema output stays a plain string (JSON-schema representable).
+const viewInput = z
+	.enum(['summary', 'full'])
+	.default('summary')
+	.describe(
+		'summary (default): every field of the record, with the long lists (events, continuity, assignments, attorneys, ' +
+			'PTA history) cut to their first rows; `truncated` names each cut list, its total and the tool that returns all of it. ' +
+			'full: the whole file wrapper record, which can be more than 200 KB.'
+	);
+
+/** The sentence both lookups add to their description. */
+const VIEW_SENTENCE =
+	' THE DEFAULT ANSWER IS A SUMMARY (view="summary"): all metadata, and the first rows of each long list ' +
+	'(eventDataBag newest first, continuity, assignments, attorneys; the PTA day counts without the history rows). ' +
+	'`truncated` lists each list that was cut with its `total`, the rows `returned` and the `tool` that returns all rows ' +
+	'(get_transactions, get_continuity, get_assignments, get_attorney, get_patent_term_adjustment, get_foreign_priority). ' +
+	'Set view="full" for the whole record in one answer.';
+
 const usGrantNumber = z
 	.preprocess((value) => {
 		if (typeof value === 'number' && Number.isFinite(value)) return String(value);
@@ -136,10 +154,12 @@ export const usLookupTools: ToolDefinition[] = [
 			'returns the full application file wrapper. A granted patent is an ODP application whose ' +
 			'publicationCategoryBag includes "Granted/Issued" with a non-empty patentNumber — the response ' +
 			'carries that verdict as a `granted` flag. Optional enrich[] attaches EPO OPS data ' +
-			'(abstract/claims/family/legal/ipc) under each record\'s epoEnrichment block.',
+			'(abstract/claims/family/legal/ipc) under each record\'s epoEnrichment block.' +
+			VIEW_SENTENCE,
 		input: z.object({
 			patent_number: usGrantNumber,
 			enrich: enrichInput,
+			view: viewInput,
 		}),
 		access: 'usptoOdp',
 		handler: async (input, ctx) => {
@@ -185,7 +205,7 @@ export const usLookupTools: ToolDefinition[] = [
 				patentNumber,
 				applicationNumberText,
 				granted: isGrantedRecord(wrapper.patentFileWrapperDataBag[0]),
-				...wrapper,
+				...fileWrapperAnswer(wrapper, input.view),
 			};
 		},
 	}),
@@ -197,10 +217,12 @@ export const usLookupTools: ToolDefinition[] = [
 			'reports whether the application has issued (publicationCategoryBag includes "Granted/Issued" ' +
 			'with a non-empty patentNumber). Optional enrich[] attaches EPO OPS data ' +
 			'(abstract/claims/family/legal/ipc) under the record\'s epoEnrichment block. ' +
-			'Use get_us_grant when you only know the granted patent number.',
+			'Use get_us_grant when you only know the granted patent number.' +
+			VIEW_SENTENCE,
 		input: z.object({
 			application_number: usApplicationNumber,
 			enrich: enrichInput,
+			view: viewInput,
 		}),
 		access: 'usptoOdp',
 		handler: async (input, ctx) => {
@@ -215,7 +237,7 @@ export const usLookupTools: ToolDefinition[] = [
 			return {
 				applicationNumberText,
 				granted: isGrantedRecord(wrapper.patentFileWrapperDataBag[0]),
-				...wrapper,
+				...fileWrapperAnswer(wrapper, input.view),
 			};
 		},
 	}),
