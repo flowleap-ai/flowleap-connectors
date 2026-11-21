@@ -9,7 +9,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { readFileSync } from 'node:fs';
-import { describe, it, expect } from 'vitest';
+import { afterEach, describe, it, expect, vi } from 'vitest';
 import { createFakeHost } from '../__tests__/fake-host.js';
 import { DataKeysRequiredError } from '../errors.js';
 import { getCacheKey } from '../cache-key.js';
@@ -18,8 +18,10 @@ import { NPL_RESOLVE_SHAPE_VERSION } from '../npl-resolve/index.js';
 import { OPS_RESPONSE_SHAPE_VERSION } from '../ops/types.js';
 import type { ToolContext } from './definition.js';
 import {
+	EXAMINER_BASELINE_BUDGET_MS,
 	EXAMINER_BASELINE_SHAPE_VERSION,
 	assembleBaseline,
+	examinerBaselineTool,
 	attachNplWorks,
 	collectBaseline,
 	docKey,
@@ -270,6 +272,79 @@ describe('collectBaseline — which failures become gaps', () => {
 		}
 
 		expect(stopped).toStrictEqual([true, true, true, true]);
+	});
+});
+
+describe('collectBaseline — the time budget', () => {
+	// Six members; the requested document is the fifth in family order.
+	const members = ['EP1B1', 'EP2B1', 'EP3B1', 'EP4B1', 'EP5B1', 'EP6B1'];
+	const family = {
+		representatives: {
+			members: members.map((m) => ({ application: `${m} (A)`, representativePublication: m, publications: [m] })),
+		},
+	};
+	// Every bibliography read takes 20 s of host time.
+	const slowRunner: ToolRunner = async (name) => {
+		if (name === 'get_family') {
+			return family;
+		}
+		await Promise.resolve();
+		vi.setSystemTime(Date.now() + 20_000);
+		return { citedReferences: [] };
+	};
+
+	afterEach(() => {
+		vi.useRealTimers();
+	});
+
+	it('starts no member after the budget, walks the requested member first, and names the rest as not_walked gaps', async () => {
+		vi.useFakeTimers({ now: Date.UTC(2026, 10, 21, 12, 0, 0), toFake: ['Date'] });
+		const collected = await collectBaseline('EP5B1', slowRunner, CTX, 30_000);
+
+		expect(collected.coverage).toStrictEqual({
+			complete: false,
+			membersTotal: 6,
+			membersWalked: 4,
+			budgetMs: 30_000,
+			reason: 'time_budget',
+		});
+		expect(collected.walked?.[0]).toBe('EP5B1');
+		const baseline = assembleBaseline(collected);
+		expect(baseline.coverage).toStrictEqual(collected.coverage);
+		expect(baseline.membersWalked.map((m) => m.representativePublication)).toContain('EP5B1');
+		expect(baseline.membersWalked).toHaveLength(4);
+		const notWalked = baseline.gaps.filter((g) => g.reason === 'not_walked');
+		// Four workers start at once (EP5 first, then EP1–EP3); after that round the budget is spent.
+		expect(collected.walked).toStrictEqual(['EP5B1', 'EP1B1', 'EP2B1', 'EP3B1']);
+		expect(notWalked.map((g) => g.member)).toStrictEqual(['EP4B1', 'EP6B1']);
+		expect(notWalked[0].message).toMatch(/time budget ran out after 4 of 6 family members/);
+	});
+
+	it('reports a complete walk when the budget is enough', async () => {
+		vi.useFakeTimers({ now: Date.UTC(2026, 10, 21, 12, 0, 0), toFake: ['Date'] });
+		const collected = await collectBaseline('EP5B1', slowRunner, CTX, 10 * 60_000);
+		expect(collected.coverage).toStrictEqual({ complete: true, membersTotal: 6, membersWalked: 6, budgetMs: 600_000 });
+		expect(assembleBaseline(collected).gaps.filter((g) => g.reason === 'not_walked')).toHaveLength(0);
+	});
+
+	it('never caches a partial Baseline', async () => {
+		vi.useFakeTimers({ now: Date.UTC(2026, 10, 21, 12, 0, 0), toFake: ['Date'] });
+		const host = createFakeHost();
+		const ctx: ToolContext = { connectors: createConnectors(host) };
+		// Each read takes 15 s: the 35 s budget reads the first round of four, never the last two.
+		const runner: ToolRunner = async (name) => {
+			if (name === 'get_family') {
+				return family;
+			}
+			await Promise.resolve();
+			vi.setSystemTime(Date.now() + 15_000);
+			return { citedReferences: [] };
+		};
+		const tool = examinerBaselineTool(runner);
+		const baseline = (await tool.handler(tool.input.parse({ publication: 'EP5B1' }), ctx)) as Baseline;
+
+		expect(baseline.coverage).toMatchObject({ complete: false, membersTotal: 6, budgetMs: EXAMINER_BASELINE_BUDGET_MS });
+		expect([...host.store.keys()].filter((k) => k.includes('examiner-baseline'))).toHaveLength(0);
 	});
 });
 

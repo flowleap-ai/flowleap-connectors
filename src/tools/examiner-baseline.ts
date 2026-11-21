@@ -24,6 +24,13 @@
  *  handlers (in process, over the same ToolContext: the same caches and error
  *  mapping, never an HTTP self-call) and keeps every raw answer;
  *  `assembleBaseline` is pure.
+ *
+ *  Time budget: a large family (the CRISPR family has 391 members) needs about
+ *  a thousand reads, far more than an MCP client waits for. The walk reads up
+ *  to MEMBER_CONCURRENCY members at once, the requested member first, and
+ *  starts no new member after EXAMINER_BASELINE_BUDGET_MS. Every member it did
+ *  not reach is a `not_walked` gap row, and `coverage` says the Baseline is
+ *  partial. A partial Baseline is never cached.
  *--------------------------------------------------------------------------------------------*/
 
 import { z } from 'zod';
@@ -54,7 +61,19 @@ const SOURCE_ENRICHED = 'uspto_enriched';
  * serving the old shape for the full TTL (the #433 lesson). The key also carries
  * OPS_RESPONSE_SHAPE_VERSION, so an OPS shape bump cold-starts this tool too.
  */
-export const EXAMINER_BASELINE_SHAPE_VERSION = 2;
+export const EXAMINER_BASELINE_SHAPE_VERSION = 3;
+
+/**
+ * How long the walk may start new members, in ms. Below the time an MCP client
+ * waits for a tool answer, with room for the NPL lookups and the response.
+ */
+export const EXAMINER_BASELINE_BUDGET_MS = 35_000;
+
+/** NPL lookups run only when at least this much of the budget is left. */
+const NPL_MIN_REMAINING_MS = 5_000;
+
+/** Members read at the same time. The office clients' own throttles still pace every read. */
+const MEMBER_CONCURRENCY = 4;
 
 /** Same window as the citation reads it is built from (24h). */
 const BASELINE_TTL = 60 * 60 * 24;
@@ -87,6 +106,25 @@ export interface Collected {
 	usGrants: Record<string, Read>;
 	/** Per USPTO application number: the enriched-citation read. */
 	enriched: Record<string, Read>;
+	/**
+	 * Representatives of the members the walk read. Absent: every member was
+	 * read (a Collected built by hand, as the tests do).
+	 */
+	walked?: string[];
+	/** Absent: a complete walk with no budget recorded. */
+	coverage?: Coverage;
+}
+
+/** How much of the family the Baseline covers. */
+export interface Coverage {
+	/** False when the time budget ran out before every member was read. */
+	complete: boolean;
+	membersTotal: number;
+	membersWalked: number;
+	/** The budget the walk had, in ms. */
+	budgetMs: number;
+	/** Why the walk stopped early. Absent on a complete walk. */
+	reason?: 'time_budget';
 }
 
 /**
@@ -122,16 +160,41 @@ async function softCall(run: ToolRunner, name: string, input: Json, ctx: ToolCon
 	}
 }
 
-/** The I/O half of the tool. The family read is the walk itself: its failure fails the call. */
-export async function collectBaseline(publication: string, run: ToolRunner, ctx: ToolContext): Promise<Collected> {
+/** The requested member first, so the document the user asked about is always walked. */
+function walkOrder(members: FamilyMember[], publication: string): FamilyMember[] {
+	const index = members.findIndex((m) => m.representative === publication || m.publications.includes(publication));
+	return index <= 0 ? members : [members[index], ...members.slice(0, index), ...members.slice(index + 1)];
+}
+
+/**
+ * The I/O half of the tool. The family read is the walk itself: its failure
+ * fails the call. Members are read MEMBER_CONCURRENCY at a time; no new member
+ * starts after `budgetMs` (the clock is the host's).
+ */
+export async function collectBaseline(
+	publication: string,
+	run: ToolRunner,
+	ctx: ToolContext,
+	budgetMs: number = EXAMINER_BASELINE_BUDGET_MS
+): Promise<Collected> {
+	const now = () => ctx.connectors.host.now();
+	const deadline = now() + budgetMs;
 	const family = await run('get_family', { patent_number: publication }, ctx);
 	const collected: Collected = { publication, family, biblio: {}, usGrants: {}, enriched: {} };
+	const members = walkOrder(familyMembers(family, publication), publication);
+	// Claimed before the read starts, so two members that share a number read it once.
+	const claimedBiblio = new Set<string>();
+	const claimedApplications = new Set<string>();
+	const walked = new Set<string>();
+	let next = 0;
+	let stopped = false;
 
-	for (const member of familyMembers(family, publication)) {
+	const walkMember = async (member: FamilyMember) => {
 		for (const number of member.publications) {
-			if (collected.biblio[number]) {
+			if (claimedBiblio.has(number)) {
 				continue;
 			}
+			claimedBiblio.add(number);
 			collected.biblio[number] = await softCall(
 				run,
 				'get_bibliography',
@@ -142,12 +205,13 @@ export async function collectBaseline(publication: string, run: ToolRunner, ctx:
 
 		const grantNumber = usGrantNumber(member.representative);
 		if (!grantNumber) {
-			continue;
+			return;
 		}
 		const grant = await softCall(run, 'get_us_grant', { patent_number: grantNumber }, ctx);
 		collected.usGrants[member.representative] = grant;
 		const application = grant.ok ? usApplicationNumber(grant.data) : null;
-		if (application && !collected.enriched[application]) {
+		if (application && !claimedApplications.has(application)) {
+			claimedApplications.add(application);
 			collected.enriched[application] = await softCall(
 				run,
 				'search_office_action_citations',
@@ -155,7 +219,32 @@ export async function collectBaseline(publication: string, run: ToolRunner, ctx:
 				ctx
 			);
 		}
-	}
+	};
+
+	const worker = async () => {
+		while (!stopped && next < members.length && now() < deadline) {
+			const member = members[next++];
+			try {
+				await walkMember(member);
+			} catch (error) {
+				// A stop status (key gate, sign-in, plan, rate limit): end every worker, answer the error.
+				stopped = true;
+				throw error;
+			}
+			walked.add(member.representative);
+		}
+	};
+	await Promise.all(Array.from({ length: Math.min(MEMBER_CONCURRENCY, members.length) }, worker));
+
+	collected.walked = members.filter((m) => walked.has(m.representative)).map((m) => m.representative);
+	const complete = walked.size === members.length;
+	collected.coverage = {
+		complete,
+		membersTotal: members.length,
+		membersWalked: walked.size,
+		budgetMs,
+		...(complete ? {} : { reason: 'time_budget' as const }),
+	};
 	return collected;
 }
 
@@ -353,7 +442,8 @@ export interface Gap {
 	/** The member's representative publication. */
 	member: string;
 	source: typeof SOURCE_OPS | typeof SOURCE_ENRICHED;
-	reason: 'no_citation_record' | 'read_failed' | 'not_resolved';
+	/** `not_walked`: the time budget ran out before this member was read (see `coverage`). */
+	reason: 'no_citation_record' | 'read_failed' | 'not_resolved' | 'not_walked';
 	message: string;
 }
 
@@ -370,6 +460,8 @@ export interface Baseline {
 	dedupe: 'docdb-number';
 	/** How the NPL rows resolved to OpenAlex records (absent before resolution runs). */
 	nplResolution?: NplResolutionStats;
+	/** How much of the family was read. `complete: false` means the `not_walked` gap rows are unread members. */
+	coverage?: Coverage;
 }
 
 /** Build the Baseline from the raw answers. Pure: no I/O, no model. */
@@ -389,8 +481,22 @@ export function assembleBaseline(collected: Collected): Baseline {
 	const rows = new Map<string, CitedDocument>();
 	const membersWalked: MemberWalked[] = [];
 	const gaps: Gap[] = [];
+	const read = collected.walked ? new Set(collected.walked) : null;
 
 	for (const member of members) {
+		if (read && !read.has(member.representative)) {
+			const coverage = collected.coverage;
+			gaps.push({
+				office: member.office,
+				member: member.representative,
+				source: SOURCE_OPS,
+				reason: 'not_walked',
+				message:
+					`not read: the time budget ran out after ${coverage?.membersWalked ?? read.size} of ` +
+					`${coverage?.membersTotal ?? members.length} family members (${member.representative})`,
+			});
+			continue;
+		}
 		const publications = member.publications.map((number) =>
 			readPublication(number, collected.biblio[number], member.office, rows)
 		);
@@ -447,7 +553,11 @@ export function assembleBaseline(collected: Collected): Baseline {
 	}
 	documents.sort((a, b) => examinerRank(b) - examinerRank(a) || compareStrings(a.document, b.document));
 
-	return { publication: collected.publication, offices, membersWalked, documents, gaps, dedupe: 'docdb-number' };
+	const baseline: Baseline = { publication: collected.publication, offices, membersWalked, documents, gaps, dedupe: 'docdb-number' };
+	if (collected.coverage) {
+		baseline.coverage = collected.coverage;
+	}
+	return baseline;
 }
 
 /** Byte order, as the reference implementation sorts (not locale order). */
@@ -739,6 +849,8 @@ export const EXAMINER_BASELINE_DESCRIPTION =
 	'returned no citation record or could not be read for that member: report it as a gap, never as "nothing cited". ' +
 	'Each non-patent row (`npl`) carries `nplWork`: its OpenAlex record (title, DOI, abstract preview) when `status` ' +
 	'is matched, similar works under `candidates` when none is certain, or why there is none; `nplResolution` counts them. ' +
+	'A large family is read within a time budget, the requested member first: `coverage.complete: false` means the ' +
+	'`not_walked` gap rows are members not read, so say the Baseline is partial; never report them as "nothing cited". ' +
 	'Cite the Baseline from this tool; do not rebuild it from the individual reads.';
 
 /**
@@ -756,6 +868,20 @@ export async function attachNplWorks(baseline: Baseline, run: ToolRunner, ctx: T
 		row.nplWork = byReference.get(row.npl as string) ?? SKIPPED;
 	}
 	baseline.nplResolution = stats;
+	return baseline;
+}
+
+/**
+ * No time left for the OpenAlex lookups: every NPL row is `skipped` (the
+ * status get_npl_work resolves one by one), and `nplResolution` says so.
+ */
+export function skipNplWorks(baseline: Baseline): Baseline {
+	const rows = baseline.documents.filter((d) => d.npl);
+	for (const row of rows) {
+		row.nplWork = SKIPPED;
+	}
+	const references = new Set(rows.map((d) => d.npl as string)).size;
+	baseline.nplResolution = { references, matched: 0, candidates: 0, notFound: 0, failed: 0, skipped: references };
 	return baseline;
 }
 
@@ -802,9 +928,12 @@ export function examinerBaselineTool(run: ToolRunner): ToolDefinition {
 				recordCacheRead(true);
 				return structuredClone(cached);
 			}
-			const baseline = await attachNplWorks(assembleBaseline(await collectBaseline(publication, run, ctx)), run, ctx);
-			// A failed read is transient: never cache a Baseline that carries one.
-			if (!hasFailedRead(baseline)) {
+			const deadline = ctx.connectors.host.now() + EXAMINER_BASELINE_BUDGET_MS;
+			const assembled = assembleBaseline(await collectBaseline(publication, run, ctx));
+			const nplInTime = deadline - ctx.connectors.host.now() >= NPL_MIN_REMAINING_MS;
+			const baseline = nplInTime ? await attachNplWorks(assembled, run, ctx) : skipNplWorks(assembled);
+			// A failed read is transient, and a partial walk is not the Baseline: cache neither.
+			if (!hasFailedRead(baseline) && baseline.coverage?.complete !== false && nplInTime) {
 				await cache?.set(cacheKey, structuredClone(baseline), BASELINE_TTL);
 			}
 			return baseline;

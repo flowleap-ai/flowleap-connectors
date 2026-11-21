@@ -8,8 +8,8 @@
  *  stripping and both field spellings), the 24h cache (hit and store), input
  *  error mapping (missing_input / missing_filename / unsupported_file_type),
  *  Mistral error normalization (429 → RateLimitError, a user key rejected →
- *  ProviderKeyInvalidError, a host key rejected and other statuses →
- *  APIError), the not-configured error, `verifyKey`, `isOcrConfigured`, the
+ *  ProviderKeyInvalidError, a host key rejected → OcrHostKeyRejectedError,
+ *  other statuses → APIError), the not-configured error, `verifyKey`, `isOcrConfigured`, the
  *  capability metadata, and the shared input schema.
  *
  *  History: tests/lib/ocr.test.ts of the backend, against the Mistral SDK mock.
@@ -26,6 +26,7 @@ import {
 	OcrInputError,
 	OcrNotConfiguredError,
 	OcrConfigurationError,
+	OcrHostKeyRejectedError,
 	OCR_CACHE_TTL,
 	OCR_RESPONSE_SHAPE_VERSION,
 	OCR_MODEL,
@@ -339,11 +340,15 @@ describe('runOcr — Mistral error normalization', () => {
 		expect(error).toMatchObject({ provider: 'mistral', stored: true, code: 'patent_provider_key_invalid' });
 	});
 
-	it('a 401 on the HOST key is a host fault: APIError 401, not a key the user must fix', async () => {
-		upstream.answer(() => new Response('Unauthorized', { status: 401 }));
+	it.each([401, 403])('a %i on the HOST key is a host fault: OcrHostKeyRejectedError, not a key the user must fix', async (status) => {
+		upstream.answer(() => new Response('{"detail":"Invalid API Key"}', { status }));
 		const error = await runOcr(ctx, { url: 'https://example.com/a.pdf' }).catch((e) => e);
-		expect(error).toBeInstanceOf(APIError);
-		expect(error).toMatchObject({ service: 'Mistral', statusCode: 401 });
+		expect(error).toBeInstanceOf(OcrHostKeyRejectedError);
+		expect(error).toBeInstanceOf(OcrConfigurationError);
+		expect(error).not.toBeInstanceOf(ProviderKeyInvalidError);
+		expect(error).toMatchObject({ upstreamStatus: status });
+		expect(error.message).toContain('not a problem with your request or your keys');
+		expect(error.message).not.toContain('Invalid API Key');
 	});
 
 	it('other HTTP failures → APIError with the upstream status and a bounded body excerpt', async () => {

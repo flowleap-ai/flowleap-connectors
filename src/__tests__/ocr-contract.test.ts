@@ -201,6 +201,33 @@ describe('OCR over a fake host with a mistral credential', () => {
 		expect(upstream.requests.filter((r) => r.url.includes('/v1/ocr'))).toHaveLength(0);
 	});
 
+	it('a 401 on the HOST\'s own key answers the tool and the IFW reader 503 OCR unavailable, never Mistral\'s body', async () => {
+		const upstream = recordedMistral();
+		// Mistral rejects the key; the USPTO download still answers.
+		const fetch = async (input: string | URL, init?: RequestInit): Promise<Response> =>
+			String(input).endsWith('/v1/ocr')
+				? new Response('{"detail":"Invalid API Key"}', { status: 401 })
+				: upstream.fetch(input, init);
+		const connectors = createConnectors(
+			createFakeHost({
+				fetch,
+				now: FIXED_NOW,
+				credentials: { mistral: hostCredentials<'mistral'>({ apiKey: 'revoked-host-key' }) },
+			}),
+		);
+		const refused = await ocrTool
+			.handler(ocrTool.input.parse({ url: 'https://example.com/spec.pdf' }), { connectors })
+			.catch((error) => error);
+		expect(refused).toBeInstanceOf(ToolError);
+		expect(refused).toMatchObject({ status: 503, code: ErrorCodes.SERVICE_UNAVAILABLE });
+		expect((refused as Error).message).toMatch(/server fault, not a problem with your request or your keys/);
+		expect((refused as Error).message).not.toMatch(/Invalid API Key/);
+		const reader = await connectors.odp.getODPDocumentText('16000001', 'DOC1').catch((error) => error);
+		expect(reader).toMatchObject({ status: 503, code: ErrorCodes.ocr_unavailable });
+		expect((reader as Error).message).toMatch(/server fault/);
+		expect((reader as Error).message).not.toMatch(/Invalid API Key/);
+	});
+
 	it('verifyKey is one authenticated GET /v1/models: green on 200, red with the status otherwise', async () => {
 		const upstream = recordedMistral();
 		const green = createConnectors(

@@ -16,11 +16,13 @@
  *  (../uspto-odp/documents.ts, through ./index.ts `resolveOcr`).
  *
  *  Failures the caller can fix are OcrInputError (with a stable `code`); a
- *  host without a Mistral key is OcrNotConfiguredError, and a host with an
- *  invalid `baseUrl` is OcrConfigurationError; Mistral's own answers
- *  are the package's typed errors — RateLimitError on 429, ProviderKeyInvalidError
- *  when Mistral rejects a USER-owned key (401/403), APIError for every other
- *  non-2xx. `verifyKey` is the settings-card test call: one cheap authenticated
+ *  host without a Mistral key is OcrNotConfiguredError, a host with an
+ *  invalid `baseUrl` is OcrConfigurationError, and a host whose OWN key Mistral
+ *  rejects (401/403) is OcrHostKeyRejectedError (an OcrConfigurationError: a
+ *  host fault the caller cannot fix, answered as OCR unavailable). Mistral's
+ *  other answers are the package's typed errors — RateLimitError on 429,
+ *  ProviderKeyInvalidError when Mistral rejects a USER-owned key (401/403),
+ *  APIError for every other non-2xx. `verifyKey` is the settings-card test call: one cheap authenticated
  *  request that answers `{ ok, message }` and never throws.
  *--------------------------------------------------------------------------------------------*/
 
@@ -154,6 +156,25 @@ export class OcrConfigurationError extends Error {
 }
 
 /**
+ * Mistral rejected the HOST's own key (HTTP 401/403): OCR cannot run here
+ * until the operator replaces the key. A host fault, so an
+ * OcrConfigurationError — the `ocr` tool and the IFW document reader answer
+ * it as OCR unavailable (503), never with Mistral's own body. The message
+ * says the fault is not the caller's.
+ */
+export class OcrHostKeyRejectedError extends OcrConfigurationError {
+	readonly upstreamStatus: number;
+	constructor(upstreamStatus: number) {
+		super(
+			`OCR is temporarily unavailable on this server: its OCR service key was rejected (HTTP ${upstreamStatus}). ` +
+				'This is a server fault, not a problem with your request or your keys. Try again later.',
+		);
+		this.name = 'OcrHostKeyRejectedError';
+		this.upstreamStatus = upstreamStatus;
+	}
+}
+
+/**
  * The API base of one Mistral credential, without a trailing slash:
  * `MISTRAL_API_BASE` when it names no `baseUrl`. Throws OcrConfigurationError
  * for a `baseUrl` that is not `https`, or `http` to a host name without dots
@@ -230,8 +251,9 @@ async function errorBodyText(response: Response): Promise<string> {
  * Map a non-2xx Mistral answer to the package's typed errors. A 429 is a
  * RateLimitError (the Retry-After honoured); a 401/403 on a USER-owned key is
  * the user's to fix (ProviderKeyInvalidError, the same class the office
- * clients throw); everything else — a host key rejected included, which is a
- * host fault — is an APIError with the upstream status.
+ * clients throw); a 401/403 on the HOST key is a host fault
+ * (OcrHostKeyRejectedError, logged as an error for the operator); everything
+ * else is an APIError with the upstream status.
  */
 async function throwMistralError(
 	ctx: ConnectorContext,
@@ -249,6 +271,10 @@ async function throwMistralError(
 			`Mistral rejected the supplied API key (HTTP ${response.status}). Check your Mistral key.`,
 			lookup.stored === true,
 		);
+	}
+	if (response.status === 401 || response.status === 403) {
+		ctx.host.logger.error(`[ocr] Mistral rejected the host's own key (HTTP ${response.status}); OCR is unavailable until the key is replaced`);
+		throw new OcrHostKeyRejectedError(response.status);
 	}
 	throw new APIError('Mistral', response.status, `Mistral OCR failed (HTTP ${response.status})${detail}`);
 }

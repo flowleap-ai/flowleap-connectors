@@ -197,6 +197,7 @@ export {
 	OcrInputError,
 	OcrNotConfiguredError,
 	OcrConfigurationError,
+	OcrHostKeyRejectedError,
 	OCR_MODEL,
 	OCR_CACHE_TTL,
 	OCR_RESPONSE_SHAPE_VERSION,
