@@ -30,13 +30,17 @@
  *  to MEMBER_CONCURRENCY members at once, the requested member first, and
  *  starts no new member after EXAMINER_BASELINE_BUDGET_MS. Every member it did
  *  not reach is a `not_walked` gap row, and `coverage` says the Baseline is
- *  partial. A partial Baseline is never cached.
+ *  partial. An office rate limit (429) stops every read at once — the House
+ *  keys are shared — and the Baseline comes back partial with
+ *  `reason: upstream_rate_limit`. A partial Baseline is never cached. The
+ *  USPTO enriched citations are read for EXAMINER_BASELINE_US_ENRICHED_CAP US
+ *  grants per call; the rest are `capped` gap rows.
  *--------------------------------------------------------------------------------------------*/
 
 import { z } from 'zod';
 import { getCacheKey } from '../cache-key.js';
 import { recordCacheRead } from '../cache-visibility.js';
-import { UpstreamUnavailableError } from '../errors.js';
+import { RateLimitError, UpstreamUnavailableError } from '../errors.js';
 import {
 	NPL_RESOLVE_SHAPE_VERSION,
 	SKIPPED,
@@ -61,7 +65,7 @@ const SOURCE_ENRICHED = 'uspto_enriched';
  * serving the old shape for the full TTL (the #433 lesson). The key also carries
  * OPS_RESPONSE_SHAPE_VERSION, so an OPS shape bump cold-starts this tool too.
  */
-export const EXAMINER_BASELINE_SHAPE_VERSION = 3;
+export const EXAMINER_BASELINE_SHAPE_VERSION = 4;
 
 /**
  * How long the walk may start new members, in ms. The reads already started
@@ -85,6 +89,15 @@ const NPL_MIN_REMAINING_MS = 5_000;
 
 /** Members read at the same time. The office clients' own throttles still pace every read. */
 const MEMBER_CONCURRENCY = 4;
+
+/**
+ * US grants per call whose USPTO enriched citations are read (two ODP reads
+ * each: the grant, then the citations). ODP allows 60 reads a minute per key,
+ * and the House key is shared by every user: the 90 US grants of the CRISPR
+ * family tripped the ODP backoff for everyone (2026-11-21). The requested
+ * member is walked first, so its grant is always inside the cap.
+ */
+export const EXAMINER_BASELINE_US_ENRICHED_CAP = 10;
 
 /** Same window as the citation reads it is built from (24h). */
 const BASELINE_TTL = 60 * 60 * 24;
@@ -122,6 +135,8 @@ export interface Collected {
 	 * read (a Collected built by hand, as the tests do).
 	 */
 	walked?: string[];
+	/** Representatives of US grants whose enriched citations were not read: over the per-call cap. */
+	capped?: string[];
 	/** Absent: a complete walk with no budget recorded. */
 	coverage?: Coverage;
 }
@@ -135,15 +150,17 @@ export interface Coverage {
 	/** The budget the walk had, in ms. */
 	budgetMs: number;
 	/** Why the walk stopped early. Absent on a complete walk. */
-	reason?: 'time_budget';
+	reason?: 'time_budget' | 'upstream_rate_limit';
 }
 
 /**
  * Statuses a human must act on: sign-in (401/403), the subscription gate (402),
- * a rate limit (429), a retired endpoint (410). They stop the walk with the
- * facade's usual error shape instead of becoming a gap row.
+ * a retired endpoint (410). They stop the walk with the facade's usual error
+ * shape instead of becoming a gap row. A 429 is not one of them: inside the
+ * walk it can only be an office's rate limit (FlowLeap's own limits apply to
+ * the outer call), so it ends the reads and the Baseline comes back partial.
  */
-const STOP_STATUSES = new Set([401, 402, 403, 410, 429]);
+const STOP_STATUSES = new Set([401, 402, 403, 410]);
 
 /**
  * Keep a per-document failure (not found, invalid number, an office-side 5xx) as
@@ -154,6 +171,9 @@ const STOP_STATUSES = new Set([401, 402, 403, 410, 429]);
  * them with its usual envelope.
  */
 function softFailure(error: unknown): ReadError {
+	if (error instanceof RateLimitError) {
+		return { status: 429, code: 'RATE_LIMITED', message: error.message };
+	}
 	if (error instanceof ToolError && !STOP_STATUSES.has(error.status)) {
 		return { status: error.status, code: error.code, message: error.message };
 	}
@@ -200,45 +220,65 @@ export async function collectBaseline(
 	let next = 0;
 	let stopped = false;
 
+	let rateLimited = false;
+	let enrichedGrants = 0;
+	const capped: string[] = [];
+	/** Thrown inside a member when no further read may start: the member counts as not walked. */
+	const OUT_OF_TIME = Symbol('out of time');
+	const read = async (name: string, input: Json): Promise<Read> => {
+		if (stopped || rateLimited || now() >= deadline) {
+			throw OUT_OF_TIME;
+		}
+		const result = await softCall(run, name, input, ctx);
+		if (!result.ok && result.error.status === 429) {
+			// An office rate limit: the keys may be shared, so no further read starts anywhere.
+			rateLimited = true;
+		}
+		return result;
+	};
+
 	const walkMember = async (member: FamilyMember) => {
 		for (const number of member.publications) {
 			if (claimedBiblio.has(number)) {
 				continue;
 			}
 			claimedBiblio.add(number);
-			collected.biblio[number] = await softCall(
-				run,
-				'get_bibliography',
-				{ patent_number: number, include_designated_states: false },
-				ctx
-			);
+			collected.biblio[number] = await read('get_bibliography', { patent_number: number, include_designated_states: false });
 		}
 
 		const grantNumber = usGrantNumber(member.representative);
 		if (!grantNumber) {
 			return;
 		}
-		const grant = await softCall(run, 'get_us_grant', { patent_number: grantNumber }, ctx);
+		if (enrichedGrants >= EXAMINER_BASELINE_US_ENRICHED_CAP) {
+			capped.push(member.representative);
+			return;
+		}
+		enrichedGrants += 1;
+		const grant = await read('get_us_grant', { patent_number: grantNumber });
 		collected.usGrants[member.representative] = grant;
 		const application = grant.ok ? usApplicationNumber(grant.data) : null;
 		if (application && !claimedApplications.has(application)) {
 			claimedApplications.add(application);
-			collected.enriched[application] = await softCall(
-				run,
-				'search_office_action_citations',
-				{ application_number: application, size: ENRICHED_PAGE_SIZE, offset: 0, examiner_cited_only: false },
-				ctx
-			);
+			collected.enriched[application] = await read('search_office_action_citations', {
+				application_number: application,
+				size: ENRICHED_PAGE_SIZE,
+				offset: 0,
+				examiner_cited_only: false,
+			});
 		}
 	};
 
 	const worker = async () => {
-		while (!stopped && next < members.length && now() < deadline) {
+		while (!stopped && !rateLimited && next < members.length && now() < deadline) {
 			const member = members[next++];
 			try {
 				await walkMember(member);
 			} catch (error) {
-				// A stop status (key gate, sign-in, plan, rate limit): end every worker, answer the error.
+				if (error === OUT_OF_TIME) {
+					return;
+				}
+				// A stop status (key gate, sign-in, plan): end every worker, answer the error.
 				stopped = true;
 				throw error;
 			}
@@ -248,13 +288,14 @@ export async function collectBaseline(
 	await Promise.all(Array.from({ length: Math.min(MEMBER_CONCURRENCY, members.length) }, worker));
 
 	collected.walked = members.filter((m) => walked.has(m.representative)).map((m) => m.representative);
+	collected.capped = capped.filter((representative) => walked.has(representative));
 	const complete = walked.size === members.length;
 	collected.coverage = {
 		complete,
 		membersTotal: members.length,
 		membersWalked: walked.size,
 		budgetMs,
-		...(complete ? {} : { reason: 'time_budget' as const }),
+		...(complete ? {} : { reason: rateLimited ? ('upstream_rate_limit' as const) : ('time_budget' as const) }),
 	};
 	return collected;
 }
@@ -430,7 +471,7 @@ export interface PublicationRead {
 
 export interface EnrichedRead {
 	applicationNumber: string | null;
-	status: 'read' | 'no_citation_record' | 'not_resolved' | 'read_failed';
+	status: 'read' | 'no_citation_record' | 'not_resolved' | 'read_failed' | 'capped';
 	rows: number;
 	total: number | null;
 	/** Rows that name no cited document (kept in the count, not in the matrix). */
@@ -454,7 +495,8 @@ export interface Gap {
 	member: string;
 	source: typeof SOURCE_OPS | typeof SOURCE_ENRICHED;
 	/** `not_walked`: the time budget ran out before this member was read (see `coverage`). */
-	reason: 'no_citation_record' | 'read_failed' | 'not_resolved' | 'not_walked';
+	/** `capped`: a US grant over the per-call cap of enriched reads (EXAMINER_BASELINE_US_ENRICHED_CAP). */
+	reason: 'no_citation_record' | 'read_failed' | 'not_resolved' | 'not_walked' | 'capped';
 	message: string;
 }
 
@@ -507,7 +549,7 @@ export function assembleBaseline(collected: Collected): Baseline {
 				source: SOURCE_OPS,
 				reason: 'not_walked',
 				message:
-					`not read: the time budget ran out after ${coverage?.membersWalked ?? read.size} of ` +
+					`not read: ${coverage?.reason === 'upstream_rate_limit' ? 'an office rate limit stopped the walk' : 'the time budget ran out'} after ${coverage?.membersWalked ?? read.size} of ` +
 					`${coverage?.membersTotal ?? members.length} family members (${member.representative})`,
 			});
 			continue;
@@ -585,6 +627,8 @@ function enrichedGapMessage(representative: string, enriched: EnrichedRead): str
 	switch (enriched.status) {
 		case 'not_resolved':
 			return `US application number not resolved for ${representative}${describeError(enriched.error)}`;
+		case 'capped':
+			return `USPTO enriched citations not read for ${representative}: one call reads them for ${EXAMINER_BASELINE_US_ENRICHED_CAP} US grants (the USPTO rate limit)`;
 		case 'read_failed':
 			return `could not read USPTO enriched citations for ${representative} (application ${application})${describeError(enriched.error)}`;
 		default:
@@ -690,6 +734,10 @@ function readEnriched(
 	rows: Map<string, CitedDocument>
 ): EnrichedRead {
 	const result: EnrichedRead = { applicationNumber: null, status: 'not_resolved', rows: 0, total: null, unidentifiedRows: 0 };
+	if (collected.capped?.includes(representative)) {
+		result.status = 'capped';
+		return result;
+	}
 	const grant = collected.usGrants[representative];
 	if (!grant) {
 		return result;
@@ -865,7 +913,9 @@ export const EXAMINER_BASELINE_DESCRIPTION =
 	'Each non-patent row (`npl`) carries `nplWork`: its OpenAlex record (title, DOI, abstract preview) when `status` ' +
 	'is matched, similar works under `candidates` when none is certain, or why there is none; `nplResolution` counts them. ' +
 	'A large family is read within a time budget, the requested member first: `coverage.complete: false` means the ' +
-	'`not_walked` gap rows are members not read, so say the Baseline is partial; never report them as "nothing cited". ' +
+	'`not_walked` gap rows are members not read (`coverage.reason`: time_budget, or upstream_rate_limit when an office ' +
+	'answered 429), so say the Baseline is partial; never report them as "nothing cited". USPTO enriched citations are ' +
+	`read for ${EXAMINER_BASELINE_US_ENRICHED_CAP} US grants per call, the requested one first; the rest are \`capped\` gap rows. ` +
 	'`documents[]` holds the first `limit` rows (default 100, examiner-cited first) of `documentsTotal`. ' +
 	'Cite the Baseline from this tool; do not rebuild it from the individual reads.';
 

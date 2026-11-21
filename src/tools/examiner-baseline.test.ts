@@ -11,7 +11,7 @@
 import { readFileSync } from 'node:fs';
 import { afterEach, describe, it, expect, vi } from 'vitest';
 import { createFakeHost } from '../__tests__/fake-host.js';
-import { DataKeysRequiredError } from '../errors.js';
+import { DataKeysRequiredError, RateLimitError } from '../errors.js';
 import { getCacheKey } from '../cache-key.js';
 import { createConnectors, officeTools } from '../index.js';
 import { NPL_RESOLVE_SHAPE_VERSION } from '../npl-resolve/index.js';
@@ -21,6 +21,7 @@ import {
 	EXAMINER_BASELINE_BUDGET_MS,
 	EXAMINER_BASELINE_DEFAULT_LIMIT,
 	EXAMINER_BASELINE_SHAPE_VERSION,
+	EXAMINER_BASELINE_US_ENRICHED_CAP,
 	assembleBaseline,
 	examinerBaselineTool,
 	attachNplWorks,
@@ -261,18 +262,49 @@ describe('collectBaseline — which failures become gaps', () => {
 		]);
 	});
 
-	it('stops the walk on a key gate, sign-in, plan or rate-limit failure', async () => {
+	it('stops the walk on a key gate, sign-in or plan failure', async () => {
 		const stopped = [];
 		for (const error of [
 			new DataKeysRequiredError('epo'),
 			new ToolError(401, 'unauthorized', 'sign in'),
 			new ToolError(402, 'subscription_required', 'plan'),
-			new ToolError(429, 'RATE_LIMITED', 'slow down'),
 		]) {
 			stopped.push(await collectBaseline('EP1B1', runner(error), CTX).then(() => 'walked', (e: unknown) => e === error));
 		}
 
-		expect(stopped).toStrictEqual([true, true, true, true]);
+		expect(stopped).toStrictEqual([true, true, true]);
+	});
+
+	it('an office 429 ends every read and answers a partial Baseline, never the 429', async () => {
+		const members = ['EP1B1', 'EP2B1', 'EP3B1', 'EP4B1', 'EP5B1', 'EP6B1'];
+		const big = {
+			representatives: {
+				members: members.map((m) => ({ application: `${m} (A)`, representativePublication: m, publications: [`${m.slice(0, 3)}A1`, m] })),
+			},
+		};
+		const calls: string[] = [];
+		for (const error of [new ToolError(429, 'RATE_LIMITED', 'API error: 429'), new RateLimitError('USPTO ODP', 30)]) {
+			calls.length = 0;
+			const run: ToolRunner = async (name, input) => {
+				if (name === 'get_family') {
+					return big;
+				}
+				calls.push(String(input.patent_number));
+				await Promise.resolve();
+				if (input.patent_number === 'EP1A1') {
+					throw error;
+				}
+				return { citedReferences: [] };
+			};
+			const collected = await collectBaseline('EP1B1', run, CTX);
+			expect(collected.coverage).toMatchObject({ complete: false, reason: 'upstream_rate_limit' });
+			// The four first reads were in flight; after the 429 no read starts anywhere.
+			expect(calls).toHaveLength(4);
+			expect(collected.biblio.EP1A1).toMatchObject({ ok: false, error: { status: 429, code: 'RATE_LIMITED' } });
+			const baseline = assembleBaseline(collected);
+			expect(baseline.gaps.filter((g) => g.reason === 'not_walked').length).toBe(6);
+			expect(baseline.gaps[0].message).toMatch(/an office rate limit stopped the walk/);
+		}
 	});
 });
 
@@ -326,6 +358,62 @@ describe('collectBaseline — the time budget', () => {
 		const collected = await collectBaseline('EP5B1', slowRunner, CTX, 10 * 60_000);
 		expect(collected.coverage).toStrictEqual({ complete: true, membersTotal: 6, membersWalked: 6, budgetMs: 600_000 });
 		expect(assembleBaseline(collected).gaps.filter((g) => g.reason === 'not_walked')).toHaveLength(0);
+	});
+
+	it('starts no read after the budget, even inside a member: a member cut short is not walked', async () => {
+		vi.useFakeTimers({ now: Date.UTC(2026, 10, 21, 12, 0, 0), toFake: ['Date'] });
+		const long = {
+			representatives: {
+				members: [{ application: 'EP9 (A)', representativePublication: 'EP9B1', publications: ['EP9A1', 'EP9A2', 'EP9A3', 'EP9B1'] }],
+			},
+		};
+		const reads: string[] = [];
+		const run: ToolRunner = async (name, input) => {
+			if (name === 'get_family') {
+				return long;
+			}
+			reads.push(String(input.patent_number));
+			await Promise.resolve();
+			vi.setSystemTime(Date.now() + 20_000);
+			return { citedReferences: [] };
+		};
+		const collected = await collectBaseline('EP9B1', run, CTX, 30_000);
+		// 0 s and 20 s start; at 40 s the budget is spent, so EP9A3 and EP9B1 are never read.
+		expect(reads).toStrictEqual(['EP9A1', 'EP9A2']);
+		expect(collected.coverage).toMatchObject({ complete: false, membersWalked: 0, reason: 'time_budget' });
+		expect(assembleBaseline(collected).gaps.map((g) => g.reason)).toStrictEqual(['not_walked']);
+	});
+
+	it('reads the USPTO enriched citations for the first 10 US grants only, the requested one first', async () => {
+		const grants = Array.from({ length: 12 }, (_, i) => `US${8000000 + i}B2`);
+		const us = {
+			representatives: {
+				members: grants.map((g) => ({ application: `${g} (A)`, representativePublication: g, publications: [g] })),
+			},
+		};
+		const grantReads: string[] = [];
+		const run: ToolRunner = async (name, input) => {
+			if (name === 'get_family') {
+				return us;
+			}
+			if (name === 'get_us_grant') {
+				grantReads.push(String(input.patent_number));
+				return { applicationNumberText: `12${String(input.patent_number).slice(3, 9)}` };
+			}
+			if (name === 'search_office_action_citations') {
+				return { total: 0, citations: [] };
+			}
+			return { citedReferences: [] };
+		};
+		const collected = await collectBaseline('US8000011B2', run, CTX);
+		expect(grantReads).toHaveLength(EXAMINER_BASELINE_US_ENRICHED_CAP);
+		expect(grantReads[0]).toBe('8000011');
+		expect(collected.capped).toHaveLength(2);
+		expect(collected.coverage).toMatchObject({ complete: true });
+		const capped = assembleBaseline(collected).gaps.filter((g) => g.reason === 'capped');
+		expect(capped).toHaveLength(2);
+		expect(capped[0]).toMatchObject({ source: 'uspto_enriched' });
+		expect(capped[0].message).toMatch(/one call reads them for 10 US grants/);
 	});
 
 	it('never caches a partial Baseline', async () => {
