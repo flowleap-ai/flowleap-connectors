@@ -64,10 +64,21 @@ const SOURCE_ENRICHED = 'uspto_enriched';
 export const EXAMINER_BASELINE_SHAPE_VERSION = 3;
 
 /**
- * How long the walk may start new members, in ms. Below the time an MCP client
- * waits for a tool answer, with room for the NPL lookups and the response.
+ * How long the walk may start new members, in ms. The reads already started
+ * finish after it, then the NPL lookups and the response: measured on the
+ * CRISPR family, a 35 s budget answered in 41 s. 20 s stays inside the
+ * flowleap CLI's default 30 s timeout and the usual MCP client wait.
  */
-export const EXAMINER_BASELINE_BUDGET_MS = 35_000;
+export const EXAMINER_BASELINE_BUDGET_MS = 20_000;
+
+/**
+ * Matrix rows returned by default. The full matrix of a large family is
+ * megabytes (the CRISPR family: 5,126 rows, 3.5 MB), far more than a chat
+ * context takes; rows come examiner-cited first, so the first rows are the
+ * ones that matter.
+ */
+export const EXAMINER_BASELINE_DEFAULT_LIMIT = 100;
+export const EXAMINER_BASELINE_MAX_LIMIT = 1000;
 
 /** NPL lookups run only when at least this much of the budget is left. */
 const NPL_MIN_REMAINING_MS = 5_000;
@@ -460,6 +471,10 @@ export interface Baseline {
 	dedupe: 'docdb-number';
 	/** How the NPL rows resolved to OpenAlex records (absent before resolution runs). */
 	nplResolution?: NplResolutionStats;
+	/** Rows in the whole matrix. Set on the answer, with `documentsReturned`, when `limit` applies. */
+	documentsTotal?: number;
+	/** Rows in `documents[]` of this answer: the first `limit` of `documentsTotal`. */
+	documentsReturned?: number;
 	/** How much of the family was read. `complete: false` means the `not_walked` gap rows are unread members. */
 	coverage?: Coverage;
 }
@@ -851,6 +866,7 @@ export const EXAMINER_BASELINE_DESCRIPTION =
 	'is matched, similar works under `candidates` when none is certain, or why there is none; `nplResolution` counts them. ' +
 	'A large family is read within a time budget, the requested member first: `coverage.complete: false` means the ' +
 	'`not_walked` gap rows are members not read, so say the Baseline is partial; never report them as "nothing cited". ' +
+	'`documents[]` holds the first `limit` rows (default 100, examiner-cited first) of `documentsTotal`. ' +
 	'Cite the Baseline from this tool; do not rebuild it from the individual reads.';
 
 /**
@@ -898,6 +914,20 @@ function hasFailedRead(baseline: Baseline): boolean {
 }
 
 /**
+ * The answer: the first `limit` matrix rows (examiner-cited first), with the
+ * whole matrix's size beside them. The cache keeps the whole Baseline, so a
+ * higher `limit` costs no second walk. Never mutates `baseline`.
+ */
+export function limitDocuments(baseline: Baseline, limit: number): Baseline {
+	return {
+		...baseline,
+		documents: baseline.documents.slice(0, limit),
+		documentsTotal: baseline.documents.length,
+		documentsReturned: Math.min(limit, baseline.documents.length),
+	};
+}
+
+/**
  * The tool, bound to a runner over the office tools' own handlers. One call
  * fans out to about ten upstream reads (a biblio per family publication, a
  * grant and an enriched read per US grant), so a host that rate-limits per
@@ -913,6 +943,16 @@ export function examinerBaselineTool(run: ToolRunner): ToolDefinition {
 			publication: flexibleId(2).describe(
 				'Publication number of a family member with its kind, e.g. EP2110298B1 or US7722129B2. The whole INPADOC family is walked.'
 			),
+			limit: z
+				.number()
+				.int()
+				.min(1)
+				.max(EXAMINER_BASELINE_MAX_LIMIT)
+				.default(EXAMINER_BASELINE_DEFAULT_LIMIT)
+				.describe(
+					`Matrix rows to return, examiner-cited first (default ${EXAMINER_BASELINE_DEFAULT_LIMIT}, max ${EXAMINER_BASELINE_MAX_LIMIT}). ` +
+						'`documentsTotal` gives the size of the whole matrix; ask again with a higher limit only when the rest is needed.'
+				),
 		}),
 		handler: async (input, ctx) => {
 			const publication = input.publication.trim();
@@ -926,7 +966,7 @@ export function examinerBaselineTool(run: ToolRunner): ToolDefinition {
 			const cached = await cache?.get<Baseline>(cacheKey);
 			if (cached !== undefined && cached !== null) {
 				recordCacheRead(true);
-				return structuredClone(cached);
+				return limitDocuments(structuredClone(cached), input.limit);
 			}
 			const deadline = ctx.connectors.host.now() + EXAMINER_BASELINE_BUDGET_MS;
 			const assembled = assembleBaseline(await collectBaseline(publication, run, ctx));
@@ -936,7 +976,7 @@ export function examinerBaselineTool(run: ToolRunner): ToolDefinition {
 			if (!hasFailedRead(baseline) && baseline.coverage?.complete !== false && nplInTime) {
 				await cache?.set(cacheKey, structuredClone(baseline), BASELINE_TTL);
 			}
-			return baseline;
+			return limitDocuments(baseline, input.limit);
 		},
 	});
 }

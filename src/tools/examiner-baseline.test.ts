@@ -19,6 +19,7 @@ import { OPS_RESPONSE_SHAPE_VERSION } from '../ops/types.js';
 import type { ToolContext } from './definition.js';
 import {
 	EXAMINER_BASELINE_BUDGET_MS,
+	EXAMINER_BASELINE_DEFAULT_LIMIT,
 	EXAMINER_BASELINE_SHAPE_VERSION,
 	assembleBaseline,
 	examinerBaselineTool,
@@ -331,7 +332,7 @@ describe('collectBaseline — the time budget', () => {
 		vi.useFakeTimers({ now: Date.UTC(2026, 10, 21, 12, 0, 0), toFake: ['Date'] });
 		const host = createFakeHost();
 		const ctx: ToolContext = { connectors: createConnectors(host) };
-		// Each read takes 15 s: the 35 s budget reads the first round of four, never the last two.
+		// Each read takes 15 s: the budget reads the first round of four, never the last two.
 		const runner: ToolRunner = async (name) => {
 			if (name === 'get_family') {
 				return family;
@@ -508,9 +509,23 @@ describe('examiner_baseline over a fake host', () => {
 			npl: NPL_RESOLVE_SHAPE_VERSION,
 			publication: 'EP2110298B1',
 		});
-		expect(host.store.get(key)).toEqual(baseline);
+		// The cache keeps the whole Baseline; the answer adds the row counts of `limit`.
+		const { documentsTotal, documentsReturned, ...whole } = baseline;
+		expect(host.store.get(key)).toEqual(whole);
+		expect([documentsTotal, documentsReturned]).toEqual([baseline.documents.length, baseline.documents.length]);
 		const calls = urls.length;
 		expect(await definition.handler(definition.input.parse({ publication: 'EP2110298B1' }), ctx)).toEqual(baseline);
+		// A smaller limit is served from the same cache entry: no second walk.
+		const two = (await definition.handler(definition.input.parse({ publication: 'EP2110298B1', limit: 2 }), ctx)) as Baseline;
+		expect(two.documents).toEqual(baseline.documents.slice(0, 2));
+		expect([two.documentsTotal, two.documentsReturned]).toEqual([baseline.documents.length, 2]);
 		expect(urls.length).toBe(calls);
+	});
+
+	it('limits the matrix rows: default 100, at most 1000, never below 1', () => {
+		expect(definition.input.parse({ publication: 'EP1B1' })).toMatchObject({ limit: EXAMINER_BASELINE_DEFAULT_LIMIT });
+		expect(EXAMINER_BASELINE_DEFAULT_LIMIT).toBe(100);
+		expect(definition.input.safeParse({ publication: 'EP1B1', limit: 1001 }).success).toBe(false);
+		expect(definition.input.safeParse({ publication: 'EP1B1', limit: 0 }).success).toBe(false);
 	});
 });
