@@ -11,7 +11,7 @@
 import { readFileSync } from 'node:fs';
 import { afterEach, describe, it, expect, vi } from 'vitest';
 import { createFakeHost } from '../__tests__/fake-host.js';
-import { DataKeysRequiredError, RateLimitError } from '../errors.js';
+import { DataKeysRequiredError, LiveDataBudgetExhaustedError, RateLimitError, TrialDataBudgetExhaustedError } from '../errors.js';
 import { getCacheKey } from '../cache-key.js';
 import { createConnectors, officeTools } from '../index.js';
 import { NPL_RESOLVE_SHAPE_VERSION } from '../npl-resolve/index.js';
@@ -19,13 +19,19 @@ import { OPS_RESPONSE_SHAPE_VERSION } from '../ops/types.js';
 import type { ToolContext } from './definition.js';
 import {
 	EXAMINER_BASELINE_BUDGET_MS,
+	EXAMINER_BASELINE_DEFAULT_GAPS_LIMIT,
 	EXAMINER_BASELINE_DEFAULT_LIMIT,
+	EXAMINER_BASELINE_DEFAULT_MEMBERS_LIMIT,
+	EXAMINER_BASELINE_GRACE_MS,
 	EXAMINER_BASELINE_SHAPE_VERSION,
 	EXAMINER_BASELINE_US_ENRICHED_CAP,
 	assembleBaseline,
 	examinerBaselineTool,
 	attachNplWorks,
+	callShare,
 	collectBaseline,
+	isTransientFailure,
+	limitAnswer,
 	docKey,
 	usGrantNumber,
 	type Baseline,
@@ -597,9 +603,22 @@ describe('examiner_baseline over a fake host', () => {
 			npl: NPL_RESOLVE_SHAPE_VERSION,
 			publication: 'EP2110298B1',
 		});
-		// The cache keeps the whole Baseline; the answer adds the row counts of `limit`.
-		const { documentsTotal, documentsReturned, ...whole } = baseline;
-		expect(host.store.get(key)).toEqual(whole);
+		// The cache keeps the whole Baseline; the answer adds the counts of the three limits and the gap summary.
+		const {
+			documentsTotal, documentsReturned, membersWalkedTotal, membersWalkedReturned, gapsTotal, gapsReturned, gapSummary,
+			...whole
+		} = baseline;
+		// The answer lists the requested member first; the cached Baseline keeps family order.
+		const stored = host.store.get(key) as Baseline;
+		expect({ ...stored, membersWalked: [] }).toEqual({ ...whole, membersWalked: [] });
+		expect(stored.membersWalked.map((m) => m.representativePublication).sort()).toEqual(
+			whole.membersWalked.map((m) => m.representativePublication).sort()
+		);
+		expect([membersWalkedTotal, membersWalkedReturned, gapsTotal, gapsReturned]).toEqual([3, 3, 3, 3]);
+		expect(gapSummary).toEqual([
+			{ reason: 'no_citation_record', source: 'ops_biblio', count: 2, byOffice: { US: 2 } },
+			{ reason: 'no_citation_record', source: 'uspto_enriched', count: 1, byOffice: { US: 1 } },
+		]);
 		expect([documentsTotal, documentsReturned]).toEqual([baseline.documents.length, baseline.documents.length]);
 		const calls = urls.length;
 		expect(await definition.handler(definition.input.parse({ publication: 'EP2110298B1' }), ctx)).toEqual(baseline);
@@ -610,10 +629,483 @@ describe('examiner_baseline over a fake host', () => {
 		expect(urls.length).toBe(calls);
 	});
 
-	it('limits the matrix rows: default 100, at most 1000, never below 1', () => {
-		expect(definition.input.parse({ publication: 'EP1B1' })).toMatchObject({ limit: EXAMINER_BASELINE_DEFAULT_LIMIT });
-		expect(EXAMINER_BASELINE_DEFAULT_LIMIT).toBe(100);
+	it('limits the matrix rows, the members and the gap rows: defaults 50, 25 and 25, at most 1000, never below 1', () => {
+		expect(definition.input.parse({ publication: 'EP1B1' })).toStrictEqual({
+			publication: 'EP1B1',
+			limit: EXAMINER_BASELINE_DEFAULT_LIMIT,
+			members_limit: EXAMINER_BASELINE_DEFAULT_MEMBERS_LIMIT,
+			gaps_limit: EXAMINER_BASELINE_DEFAULT_GAPS_LIMIT,
+		});
+		expect([EXAMINER_BASELINE_DEFAULT_LIMIT, EXAMINER_BASELINE_DEFAULT_MEMBERS_LIMIT, EXAMINER_BASELINE_DEFAULT_GAPS_LIMIT]).toEqual([50, 25, 25]);
+		for (const field of ['members_limit', 'gaps_limit']) {
+			expect(definition.input.safeParse({ publication: 'EP1B1', [field]: 1001 }).success).toBe(false);
+			expect(definition.input.safeParse({ publication: 'EP1B1', [field]: 0 }).success).toBe(false);
+		}
 		expect(definition.input.safeParse({ publication: 'EP1B1', limit: 1001 }).success).toBe(false);
 		expect(definition.input.safeParse({ publication: 'EP1B1', limit: 0 }).success).toBe(false);
+	});
+});
+
+// ============================================================================
+// Shared keys (ADR 0026): the walk on FlowLeap's House keys
+// ============================================================================
+
+/** A family of `count` EP members, one publication each. */
+function epFamily(count: number) {
+	return {
+		representatives: {
+			members: Array.from({ length: count }, (_, i) => ({
+				application: `EP${i + 1} (A)`,
+				representativePublication: `EP${i + 1}B1`,
+				publications: [`EP${i + 1}B1`],
+			})),
+		},
+	};
+}
+
+function cachedBaselines(host: { store: Map<string, unknown> }): string[] {
+	return [...host.store.keys()].filter((k) => k.includes('examiner-baseline'));
+}
+
+describe('collectBaseline — a spent live data budget', () => {
+	const resetsAt = new Date(Date.UTC(2026, 10, 22));
+
+	it('stops every read and answers a partial Baseline that says the budget is spent', async () => {
+		for (const error of [
+			new LiveDataBudgetExhaustedError('epo', resetsAt, 3600, 'Budget used up. Add your own key.'),
+			new TrialDataBudgetExhaustedError('epo', resetsAt, 3600, 'Budget used up. Add your own key.'),
+		]) {
+			const host = createFakeHost();
+			host.errorDetails = () => ({ keysPageUrl: 'https://example.test/keys', nextStep: { actor: 'human' } });
+			const ctx: ToolContext = { connectors: createConnectors(host) };
+			const calls: string[] = [];
+			const run: ToolRunner = async (name, input) => {
+				if (name === 'get_family') {
+					return epFamily(12);
+				}
+				calls.push(String(input.patent_number));
+				await Promise.resolve();
+				// The first round of four reads answers; the budget refuses the second round, and would refuse every later read.
+				if (calls.length > 4) {
+					throw error;
+				}
+				return { citedReferences: [] };
+			};
+			const tool = examinerBaselineTool(run);
+			const baseline = (await tool.handler(tool.input.parse({ publication: 'EP1B1' }), ctx)) as Baseline;
+
+			expect(baseline.coverage).toStrictEqual({
+				complete: false,
+				membersTotal: 12,
+				membersWalked: 8,
+				budgetMs: EXAMINER_BASELINE_BUDGET_MS,
+				reason: 'data_budget',
+				dataBudget: {
+					office: 'epo',
+					state: 'spent',
+					code: error.code,
+					resetsAt: resetsAt.toISOString(),
+					message: 'Budget used up. Add your own key.',
+					keysPageUrl: 'https://example.test/keys',
+					nextStep: { actor: 'human' },
+				},
+			});
+			// Two rounds of four were started; after the refusal no read starts anywhere.
+			expect(calls).toHaveLength(8);
+			expect(baseline.gapSummary).toContainEqual({ reason: 'not_walked', source: 'ops_biblio', count: 4, byOffice: { EP: 4 } });
+			expect(baseline.gaps.find((g) => g.reason === 'not_walked')?.message).toMatch(/today's shared patent-data budget is spent after 8 of 12/);
+			// The refused reads keep the budget's own code on their member.
+			const refused = baseline.membersWalked.flatMap((m) => m.publications).filter((p) => p.status === 'read_failed');
+			expect(refused.map((p) => p.error?.code)).toEqual([error.code, error.code, error.code, error.code]);
+			expect(cachedBaselines(host)).toHaveLength(0);
+		}
+	});
+
+	it('answers the usual 429 when the budget was spent before any member was read', async () => {
+		const error = new LiveDataBudgetExhaustedError('epo', resetsAt, 3600);
+		const run: ToolRunner = async (name) => {
+			if (name === 'get_family') {
+				return epFamily(6);
+			}
+			throw error;
+		};
+		await expect(collectBaseline('EP1B1', run, CTX)).rejects.toBe(error);
+	});
+});
+
+describe('collectBaseline — the share of the live data budget one call may spend', () => {
+	const resetsAt = new Date(Date.UTC(2026, 10, 22));
+
+	it('is a third of the daily budget, and never more than half of what is left', () => {
+		expect([
+			callShare({ remaining: 300, cap: 300 }),
+			callShare({ remaining: 150, cap: 300 }),
+			callShare({ remaining: 51, cap: 300 }),
+			callShare({ remaining: 1, cap: 300 }),
+			callShare({ remaining: 0, cap: 300 }),
+		]).toEqual([100, 75, 26, 1, 1]);
+	});
+
+	it('stops the walk when the call has spent its EPO share, and says so', async () => {
+		// The host charges one call per uncached office read, as the backend does.
+		const left = { epo: 300, uspto: 300 };
+		const host = createFakeHost({
+			liveDataBudget: (office) => ({ remaining: left[office], cap: 300, resetsAt }),
+		});
+		const ctx: ToolContext = { connectors: createConnectors(host) };
+		let biblioReads = 0;
+		const run: ToolRunner = async (name) => {
+			left.epo -= 1;
+			if (name === 'get_family') {
+				return epFamily(150);
+			}
+			biblioReads += 1;
+			return { citedReferences: [] };
+		};
+		const tool = examinerBaselineTool(run);
+		const baseline = (await tool.handler(tool.input.parse({ publication: 'EP1B1', gaps_limit: 1000 }), ctx)) as Baseline;
+
+		// The family read and 99 bibliography reads: 100 of the 300 calls of the day.
+		expect(biblioReads).toBe(99);
+		expect(left.epo).toBe(200);
+		expect(baseline.coverage).toMatchObject({
+			complete: false,
+			membersTotal: 150,
+			membersWalked: 99,
+			reason: 'data_budget',
+			dataBudget: { office: 'epo', state: 'call_share', spentByCall: 100, remaining: 200, cap: 300, resetsAt: resetsAt.toISOString() },
+		});
+		expect(baseline.coverage?.dataBudget?.message).toMatch(/spent its share of today's shared patent-data budget for EPO OPS: 100 live calls \(200 of 300 are left/);
+		expect(baseline.gaps.find((g) => g.reason === 'not_walked')?.message).toMatch(/this call spent its share of today's shared patent-data budget after 99 of 150/);
+		expect(cachedBaselines(host)).toHaveLength(0);
+	});
+
+	it('does not limit a caller the host does not budget (an own key)', async () => {
+		const host = createFakeHost({ liveDataBudget: () => undefined });
+		const collected = await collectBaseline(
+			'EP1B1',
+			async (name) => (name === 'get_family' ? epFamily(150) : { citedReferences: [] }),
+			{ connectors: createConnectors(host) }
+		);
+		expect(collected.coverage).toMatchObject({ complete: true, membersWalked: 150 });
+		expect(collected.coverage?.dataBudget).toBeUndefined();
+	});
+
+	it('leaves out USPTO enriched reads when the USPTO share is spent; the EPO walk goes on', async () => {
+		const grants = ['US8000001B2', 'US8000002B2', 'US8000003B2'];
+		const us = {
+			representatives: { members: grants.map((g) => ({ application: `${g} (A)`, representativePublication: g, publications: [g] })) },
+		};
+		let usptoLeft = 2;
+		const host = createFakeHost({
+			liveDataBudget: (office) => (office === 'uspto' ? { remaining: usptoLeft, cap: 300, resetsAt } : undefined),
+		});
+		const ctx: ToolContext = { connectors: createConnectors(host) };
+		const grantReads: string[] = [];
+		const run: ToolRunner = async (name, input) => {
+			if (name === 'get_family') {
+				return us;
+			}
+			if (name === 'get_us_grant') {
+				usptoLeft -= 1;
+				grantReads.push(String(input.patent_number));
+				return { applicationNumberText: '12000001' };
+			}
+			if (name === 'search_office_action_citations') {
+				usptoLeft -= 1;
+				return { total: 0, citations: [] };
+			}
+			return { citedReferences: [{ docId: 'US1234567', citedBy: 'examiner' }] };
+		};
+		const tool = examinerBaselineTool(run);
+		const baseline = (await tool.handler(tool.input.parse({ publication: 'US8000001B2' }), ctx)) as Baseline;
+
+		// Two calls were left: the share of this call is one grant.
+		expect(grantReads).toEqual(['8000001']);
+		expect(baseline.coverage).toMatchObject({ complete: true, membersWalked: 3, dataBudget: { office: 'uspto', state: 'call_share' } });
+		expect(baseline.coverage?.reason).toBeUndefined();
+		const capped = baseline.gaps.filter((g) => g.reason === 'capped');
+		expect(capped.map((g) => g.member)).toEqual(['US8000002B2', 'US8000003B2']);
+		expect(capped[0].message).toMatch(/this call spent its share of today's shared patent-data budget for USPTO ODP/);
+		// A Baseline a budget cut short is not the Baseline: not cached.
+		expect(cachedBaselines(host)).toHaveLength(0);
+	});
+});
+
+describe('collectBaseline — a refusal of the shared office quota', () => {
+	function quotaRunner(error: unknown, calls: string[]): ToolRunner {
+		return async (name, input) => {
+			if (name === 'get_family') {
+				return epFamily(8);
+			}
+			calls.push(String(input.patent_number));
+			await Promise.resolve();
+			if (input.patent_number === 'EP1B1') {
+				throw error;
+			}
+			return { citedReferences: [] };
+		};
+	}
+
+	it('stops every read on a 503 that carries shared_quota', async () => {
+		const calls: string[] = [];
+		const refusal = new ToolError(503, 'upstream_unavailable', 'shared quota busy', {
+			service: 'EPO OPS',
+			retry_after: 12,
+			shared_quota: { bucket: 'retrieval', per_minute: 200 },
+		});
+		const collected = await collectBaseline('EP1B1', quotaRunner(refusal, calls), CTX);
+
+		// The first four reads were in flight; no fifth read met the same refusal.
+		expect(calls).toHaveLength(4);
+		expect(collected.coverage).toStrictEqual({
+			complete: false,
+			membersTotal: 8,
+			membersWalked: 4,
+			budgetMs: EXAMINER_BASELINE_BUDGET_MS,
+			reason: 'shared_quota',
+			retryAfterSeconds: 12,
+		});
+		expect(collected.biblio.EP1B1).toMatchObject({ ok: false, error: { status: 503, code: 'upstream_unavailable' } });
+		expect(assembleBaseline(collected).gaps.find((g) => g.reason === 'not_walked')?.message).toMatch(/shared office quota was busy/);
+	});
+
+	it('keeps a 503 without shared_quota as one failed read: the walk goes on', async () => {
+		const calls: string[] = [];
+		const collected = await collectBaseline(
+			'EP1B1',
+			quotaRunner(new ToolError(503, 'upstream_unavailable', 'office down', { retry_after: 5 }), calls),
+			CTX
+		);
+		expect(calls).toHaveLength(8);
+		expect(collected.coverage).toMatchObject({ complete: true, membersWalked: 8 });
+	});
+});
+
+describe('examiner_baseline — which failed reads keep a Baseline out of the cache', () => {
+	it('tells a permanent 4xx from a failure a later call can mend', () => {
+		const failure = (status: number | null) => ({ status, code: 'X', message: 'x' });
+		expect([400, 404, 422].map((s) => isTransientFailure(failure(s)))).toEqual([false, false, false]);
+		expect([408, 429, 500, 502, 503, 504, null].map((s) => isTransientFailure(failure(s)))).toEqual([true, true, true, true, true, true, true]);
+		expect(isTransientFailure(undefined)).toBe(true);
+	});
+
+	async function walkWith(error: ToolError) {
+		const host = createFakeHost();
+		const ctx: ToolContext = { connectors: createConnectors(host) };
+		const family = {
+			representatives: {
+				members: [
+					{ application: 'EP1 (A)', representativePublication: 'EP1B1', publications: ['EP1B1'] },
+					{ application: 'SG1 (A)', representativePublication: 'SG10201707569YA', publications: ['SG10201707569YA'] },
+				],
+			},
+		};
+		const run: ToolRunner = async (name, input) => {
+			if (name === 'get_family') {
+				return family;
+			}
+			if (input.patent_number === 'SG10201707569YA') {
+				throw error;
+			}
+			return { citedReferences: [{ docId: 'US1234567', citedBy: 'examiner' }] };
+		};
+		const tool = examinerBaselineTool(run);
+		const baseline = (await tool.handler(tool.input.parse({ publication: 'EP1B1' }), ctx)) as Baseline;
+		return { baseline, host };
+	}
+
+	it('caches a Baseline whose only failed read is a permanent 422 or 404: a stable gap row', async () => {
+		for (const error of [new ToolError(422, 'INVALID_INPUT', 'bad number'), new ToolError(404, 'NOT_FOUND', 'no such document')]) {
+			const { baseline, host } = await walkWith(error);
+			expect(baseline.gaps.map((g) => [g.member, g.reason])).toEqual([
+				['SG10201707569YA', 'read_failed'],
+				['SG10201707569YA', 'no_citation_record'],
+			]);
+			expect(cachedBaselines(host)).toHaveLength(1);
+		}
+	});
+
+	it('does not cache a Baseline with a 5xx read', async () => {
+		const { host } = await walkWith(new ToolError(502, 'INTERNAL_ERROR', 'office down'));
+		expect(cachedBaselines(host)).toHaveLength(0);
+	});
+});
+
+describe('examiner_baseline — the hard deadline of a read in flight', () => {
+	afterEach(() => {
+		vi.useRealTimers();
+	});
+	const HARD_MS = EXAMINER_BASELINE_BUDGET_MS + EXAMINER_BASELINE_GRACE_MS;
+
+	it('abandons a read that does not answer by the budget plus the grace: its member is not walked', async () => {
+		vi.useFakeTimers({ now: Date.UTC(2026, 10, 21, 12, 0, 0) });
+		const run: ToolRunner = async (name, input) => {
+			if (name === 'get_family') {
+				return epFamily(6);
+			}
+			if (input.patent_number === 'EP2B1') {
+				// The office never answers.
+				return new Promise(() => {});
+			}
+			return { citedReferences: [] };
+		};
+		let settled = false;
+		const pending = collectBaseline('EP1B1', run, CTX).finally(() => {
+			settled = true;
+		});
+		await vi.advanceTimersByTimeAsync(HARD_MS - 1);
+		expect(settled).toBe(false);
+		await vi.advanceTimersByTimeAsync(1);
+		const collected = await pending;
+
+		expect(collected.coverage).toStrictEqual({
+			complete: false,
+			membersTotal: 6,
+			membersWalked: 5,
+			budgetMs: EXAMINER_BASELINE_BUDGET_MS,
+			reason: 'time_budget',
+		});
+		expect(assembleBaseline(collected).gaps.filter((g) => g.reason === 'not_walked').map((g) => g.member)).toEqual(['EP2B1']);
+	});
+
+	it('answers 503 when the family read itself does not answer in that time', async () => {
+		vi.useFakeTimers({ now: Date.UTC(2026, 10, 21, 12, 0, 0) });
+		const outcome = collectBaseline('EP1B1', () => new Promise(() => {}), CTX).then(
+			() => 'walked',
+			(error: unknown) => error
+		);
+		await vi.advanceTimersByTimeAsync(HARD_MS);
+		expect(await outcome).toMatchObject({ status: 503, code: 'upstream_unavailable', details: { retry_after: 30 } });
+	});
+
+	it('abandons OpenAlex lookups that pass the same deadline: every NPL row is skipped, nothing is cached', async () => {
+		vi.useFakeTimers({ now: Date.UTC(2026, 10, 21, 12, 0, 0) });
+		const host = createFakeHost();
+		const ctx: ToolContext = { connectors: createConnectors(host) };
+		const run: ToolRunner = async (name) => {
+			if (name === 'get_family') {
+				return epFamily(1);
+			}
+			if (name === 'get_npl_work') {
+				return new Promise(() => {});
+			}
+			return { citedReferences: [{ npl: 'Smith, J. A paper. 2001.', citedBy: 'examiner' }] };
+		};
+		const tool = examinerBaselineTool(run);
+		const pending = tool.handler(tool.input.parse({ publication: 'EP1B1' }), ctx) as Promise<Baseline>;
+		await vi.advanceTimersByTimeAsync(HARD_MS);
+		const baseline = await pending;
+
+		expect(baseline.coverage).toMatchObject({ complete: true });
+		expect(baseline.nplResolution).toEqual({ references: 1, matched: 0, candidates: 0, notFound: 0, failed: 0, skipped: 1 });
+		expect(baseline.documents[0].nplWork).toMatchObject({ status: 'skipped' });
+		expect(cachedBaselines(host)).toHaveLength(0);
+	});
+});
+
+describe('examiner_baseline — the size of the answer', () => {
+	// 60 members: every third one has no citation record, so the Baseline has 20 gap rows.
+	const run: ToolRunner = async (name, input) => {
+		if (name === 'get_family') {
+			return epFamily(60);
+		}
+		const index = Number(/^EP(\d+)B1$/.exec(String(input.patent_number))?.[1]);
+		return index % 3 === 0 ? { citedReferences: [] } : { citedReferences: [{ docId: `US${7000000 + index}`, citedBy: 'examiner' }] };
+	};
+
+	it('returns the first 25 members and gap rows by default, with the totals and a summary of every gap', async () => {
+		const host = createFakeHost();
+		const ctx: ToolContext = { connectors: createConnectors(host) };
+		const tool = examinerBaselineTool(run);
+		const baseline = (await tool.handler(tool.input.parse({ publication: 'EP40B1', gaps_limit: 5 }), ctx)) as Baseline;
+
+		expect({
+			members: baseline.membersWalked.length,
+			membersWalkedTotal: baseline.membersWalkedTotal,
+			membersWalkedReturned: baseline.membersWalkedReturned,
+			gaps: baseline.gaps.length,
+			gapsTotal: baseline.gapsTotal,
+			gapsReturned: baseline.gapsReturned,
+			gapSummary: baseline.gapSummary,
+			documents: [baseline.documents.length, baseline.documentsTotal, baseline.documentsReturned],
+		}).toStrictEqual({
+			members: 25,
+			membersWalkedTotal: 60,
+			membersWalkedReturned: 25,
+			gaps: 5,
+			gapsTotal: 20,
+			gapsReturned: 5,
+			gapSummary: [{ reason: 'no_citation_record', source: 'ops_biblio', count: 20, byOffice: { EP: 20 } }],
+			documents: [40, 40, 40],
+		});
+		// The requested member first, then family order.
+		expect(baseline.membersWalked.slice(0, 3).map((m) => m.representativePublication)).toEqual(['EP40B1', 'EP1B1', 'EP2B1']);
+
+		// The cache keeps the whole lists, in family order: a higher limit costs no second walk.
+		const stored = host.store.get(cachedBaselines(host)[0]) as Baseline;
+		expect([stored.membersWalked.length, stored.gaps.length, stored.membersWalked[0].representativePublication]).toEqual([60, 20, 'EP1B1']);
+		expect(stored.gapSummary).toBeUndefined();
+		const all = (await tool.handler(tool.input.parse({ publication: 'EP40B1', members_limit: 1000, gaps_limit: 1000 }), ctx)) as Baseline;
+		expect([all.membersWalked.length, all.gaps.length]).toEqual([60, 20]);
+	});
+
+	it('lists the gaps of the requested member first, then read gaps, then capped, then not_walked', () => {
+		const gap = (member: string, reason: 'no_citation_record' | 'read_failed' | 'not_walked' | 'capped') => ({
+			office: member.slice(0, 2),
+			member,
+			source: reason === 'capped' ? ('uspto_enriched' as const) : ('ops_biblio' as const),
+			reason,
+			message: reason,
+		});
+		const baseline: Baseline = {
+			publication: 'EP3B1',
+			offices: ['EP', 'US'],
+			membersWalked: [],
+			documents: [],
+			gaps: [gap('EP1B1', 'not_walked'), gap('US2B1', 'capped'), gap('JP1B1', 'read_failed'), gap('EP3B1', 'no_citation_record'), gap('EP4B1', 'not_walked')],
+			dedupe: 'docdb-number',
+		};
+		const answer = limitAnswer(baseline, { limit: 10, membersLimit: 10, gapsLimit: 3 });
+
+		expect(answer.gaps.map((g) => g.member)).toEqual(['EP3B1', 'JP1B1', 'US2B1']);
+		expect([answer.gapsTotal, answer.gapsReturned]).toEqual([5, 3]);
+		expect(answer.gapSummary).toEqual([
+			{ reason: 'not_walked', source: 'ops_biblio', count: 2, byOffice: { EP: 2 } },
+			{ reason: 'capped', source: 'uspto_enriched', count: 1, byOffice: { US: 1 } },
+			{ reason: 'read_failed', source: 'ops_biblio', count: 1, byOffice: { JP: 1 } },
+			{ reason: 'no_citation_record', source: 'ops_biblio', count: 1, byOffice: { EP: 1 } },
+		]);
+		// The whole Baseline is not changed.
+		expect(baseline.gaps[0].member).toBe('EP1B1');
+	});
+
+	it('keeps a large partial Baseline small: 400 members, default limits', async () => {
+		// A family of the size of the CRISPR family, every member with ten citations of its own.
+		const big: ToolRunner = async (name, input) => {
+			if (name === 'get_family') {
+				return epFamily(400);
+			}
+			const index = Number(/^EP(\d+)B1$/.exec(String(input.patent_number))?.[1]);
+			if (index % 4 === 0) {
+				return { citedReferences: [] };
+			}
+			return {
+				citedReferences: Array.from({ length: 10 }, (_, i) => ({
+					docId: `US${7000000 + index * 10 + i}`,
+					kind: 'B2',
+					citedBy: 'examiner',
+					category: 'X',
+					relevantClaims: '1-10',
+				})),
+			};
+		};
+		const tool = examinerBaselineTool(big);
+		const all = tool.input.parse({ publication: 'EP1B1', limit: 1000, members_limit: 1000, gaps_limit: 1000 });
+		const whole = JSON.stringify(await tool.handler(all, CTX)).length;
+		const answer = JSON.stringify(await tool.handler(tool.input.parse({ publication: 'EP1B1' }), CTX)).length;
+
+		expect(whole).toBeGreaterThan(300_000);
+		expect(answer).toBeLessThan(30_000);
 	});
 });

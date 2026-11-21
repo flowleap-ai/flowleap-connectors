@@ -32,15 +32,30 @@
  *  not reach is a `not_walked` gap row, and `coverage` says the Baseline is
  *  partial. An office rate limit (429) stops every read at once — the House
  *  keys are shared — and the Baseline comes back partial with
- *  `reason: upstream_rate_limit`. A partial Baseline is never cached. The
- *  USPTO enriched citations are read for EXAMINER_BASELINE_US_ENRICHED_CAP US
- *  grants per call; the rest are `capped` gap rows.
+ *  `reason: upstream_rate_limit`. A refusal of the House keys' shared quota
+ *  (503 with `shared_quota`) and a spent live data budget stop every read the
+ *  same way (`reason: shared_quota`, `reason: data_budget`). A read still in
+ *  flight EXAMINER_BASELINE_GRACE_MS after the budget is abandoned, and its
+ *  member is `not_walked`. A partial Baseline is never cached. The USPTO
+ *  enriched citations are read for EXAMINER_BASELINE_US_ENRICHED_CAP US grants
+ *  per call; the rest are `capped` gap rows.
+ *
+ *  Shared keys (ADR 0026): on a host that budgets its keys per user
+ *  (`ConnectorHost.liveDataBudget`), one call spends at most its share of the
+ *  user's daily budget per office — see `callShare`. Cached reads are free, so
+ *  a second call continues the walk.
+ *
+ *  Answer size: the answer holds the first `limit` matrix rows, the first
+ *  `members_limit` members and the first `gaps_limit` gap rows, each with its
+ *  total, and `gapSummary` counts every gap. The cache keeps the whole lists.
  *--------------------------------------------------------------------------------------------*/
 
 import { z } from 'zod';
 import { getCacheKey } from '../cache-key.js';
 import { recordCacheRead } from '../cache-visibility.js';
-import { RateLimitError, UpstreamUnavailableError } from '../errors.js';
+import { ErrorCodes } from '../contract/error-codes.js';
+import { LiveDataBudgetExhaustedError, RateLimitError, UpstreamUnavailableError } from '../errors.js';
+import type { PatentOffice } from '../host.js';
 import {
 	NPL_RESOLVE_SHAPE_VERSION,
 	SKIPPED,
@@ -49,6 +64,7 @@ import {
 	type NplResolutionStats,
 	type NplWorkSummary,
 } from '../npl-resolve/index.js';
+import { OpsDeadlineExceededError } from '../ops/deadline.js';
 import { OPS_RESPONSE_SHAPE_VERSION } from '../ops/types.js';
 import type { ToolContext, ToolDefinition } from './definition.js';
 import { ToolError, flexibleId, tool } from './shared.js';
@@ -65,15 +81,31 @@ const SOURCE_ENRICHED = 'uspto_enriched';
  * serving the old shape for the full TTL (the #433 lesson). The key also carries
  * OPS_RESPONSE_SHAPE_VERSION, so an OPS shape bump cold-starts this tool too.
  */
-export const EXAMINER_BASELINE_SHAPE_VERSION = 4;
+export const EXAMINER_BASELINE_SHAPE_VERSION = 5;
 
 /**
- * How long the walk may start new members, in ms. The reads already started
- * finish after it, then the NPL lookups and the response: measured on the
- * CRISPR family, a 35 s budget answered in 41 s. 20 s stays inside the
- * flowleap CLI's default 30 s timeout and the usual MCP client wait.
+ * How long the walk may start new reads, in ms. A read already started may
+ * finish for EXAMINER_BASELINE_GRACE_MS more; then it is abandoned. 20 s plus
+ * the grace stays inside the flowleap CLI's default 30 s timeout and the usual
+ * MCP client wait.
  */
 export const EXAMINER_BASELINE_BUDGET_MS = 20_000;
+
+/**
+ * The hard deadline: how long after the budget a read in flight may still
+ * answer, in ms. After it the read is abandoned (its member is `not_walked`)
+ * and the call answers. Measured before this limit: a 20 s budget answered in
+ * 24.6 s on the CRISPR family, and a slow office could hold it much longer.
+ * The abandoned read still runs to its own client deadline in the background
+ * and fills the cache; it can still spend one budget call.
+ */
+export const EXAMINER_BASELINE_GRACE_MS = 3_000;
+
+/**
+ * One call spends at most this fraction of the daily live data budget of an
+ * office (ADR 0026: 300 calls, so 100), see `callShare`.
+ */
+export const EXAMINER_BASELINE_BUDGET_DIVISOR = 3;
 
 /**
  * Matrix rows returned by default. The full matrix of a large family is
@@ -81,8 +113,16 @@ export const EXAMINER_BASELINE_BUDGET_MS = 20_000;
  * context takes; rows come examiner-cited first, so the first rows are the
  * ones that matter.
  */
-export const EXAMINER_BASELINE_DEFAULT_LIMIT = 100;
+export const EXAMINER_BASELINE_DEFAULT_LIMIT = 50;
 export const EXAMINER_BASELINE_MAX_LIMIT = 1000;
+
+/**
+ * Members and gap rows returned by default. The CRISPR family answered 107 KB
+ * of `membersWalked[]` and 41 KB of `gaps[]`; the totals and `gapSummary` say
+ * what the short lists leave out.
+ */
+export const EXAMINER_BASELINE_DEFAULT_MEMBERS_LIMIT = 25;
+export const EXAMINER_BASELINE_DEFAULT_GAPS_LIMIT = 25;
 
 /** NPL lookups run only when at least this much of the budget is left. */
 const NPL_MIN_REMAINING_MS = 5_000;
@@ -137,40 +177,85 @@ export interface Collected {
 	walked?: string[];
 	/** Representatives of US grants whose enriched citations were not read: over the per-call cap. */
 	capped?: string[];
+	/** The members of `capped` that were left out because of the live data budget, not the cap. */
+	budgetCapped?: string[];
 	/** Absent: a complete walk with no budget recorded. */
 	coverage?: Coverage;
 }
 
+/** A live data budget that limited the call (ADR 0026). The agent tells the user. */
+export interface DataBudgetStop {
+	office: PatentOffice;
+	/**
+	 * `spent`: the user's budget for today is used up (the office read was
+	 * refused). `call_share`: this call spent its share of the budget; a later
+	 * call continues, because the reads it made are cached.
+	 */
+	state: 'spent' | 'call_share';
+	/** `spent` only: the code the refused read carried (`live_data_budget_exhausted` or `trial_data_budget_exhausted`). */
+	code?: string;
+	/** Budgeted reads this call made on the office, when the host counts them. */
+	spentByCall?: number;
+	/** Reads left today on the office, when the host counts them. */
+	remaining?: number;
+	/** The daily budget of the office, when the host counts it. */
+	cap?: number;
+	/** When the budget resets (ISO 8601). */
+	resetsAt?: string;
+	/** What to tell the user. */
+	message: string;
+	/** Where the human adds an own key, when the host has such a page. */
+	keysPageUrl?: unknown;
+	nextStep?: unknown;
+}
+
 /** How much of the family the Baseline covers. */
 export interface Coverage {
-	/** False when the time budget ran out before every member was read. */
+	/** False when the walk stopped before every read of every member was made. */
 	complete: boolean;
 	membersTotal: number;
 	membersWalked: number;
 	/** The budget the walk had, in ms. */
 	budgetMs: number;
-	/** Why the walk stopped early. Absent on a complete walk. */
-	reason?: 'time_budget' | 'upstream_rate_limit';
+	/**
+	 * Why the walk stopped early. Absent on a complete walk. `shared_quota`:
+	 * FlowLeap's shared office quota was busy. `data_budget`: the user's live
+	 * data budget, see `dataBudget`.
+	 */
+	reason?: 'time_budget' | 'upstream_rate_limit' | 'shared_quota' | 'data_budget';
+	/** Seconds to wait before the next call, when the office or the quota named them. */
+	retryAfterSeconds?: number;
+	/**
+	 * Set when a live data budget limited the call: with `reason: data_budget`
+	 * when it stopped the walk, and without a reason when it only left USPTO
+	 * enriched reads out (`capped` gap rows).
+	 */
+	dataBudget?: DataBudgetStop;
 }
 
 /**
  * Statuses a human must act on: sign-in (401/403), the subscription gate (402),
  * a retired endpoint (410). They stop the walk with the facade's usual error
  * shape instead of becoming a gap row. A 429 is not one of them: inside the
- * walk it can only be an office's rate limit (FlowLeap's own limits apply to
- * the outer call), so it ends the reads and the Baseline comes back partial.
+ * walk it can only be an office's rate limit or the live data budget
+ * (FlowLeap's own limits apply to the outer call), so it ends the reads and
+ * the Baseline comes back partial.
  */
 const STOP_STATUSES = new Set([401, 402, 403, 410]);
 
 /**
- * Keep a per-document failure (not found, invalid number, an office-side 5xx) as
- * data, so one unreadable member becomes a gap row instead of ending the walk.
- * Everything else rethrows unchanged: the typed key errors (400
- * data_keys_required, patent_provider_key_invalid), the trial data budget, a
- * provider rate limit, and any status in STOP_STATUSES, so the route answers
- * them with its usual envelope.
+ * Keep a failed read as data, so it becomes a gap row instead of ending the
+ * call: a per-document failure (not found, invalid number), an office-side 5xx
+ * or timeout, an office rate limit, a spent live data budget. `stopOf` says
+ * which of them also stop the walk. Everything else rethrows unchanged: the
+ * typed key errors (400 data_keys_required, patent_provider_key_invalid) and
+ * any status in STOP_STATUSES, so the route answers them with its usual
+ * envelope.
  */
 function softFailure(error: unknown): ReadError {
+	if (error instanceof LiveDataBudgetExhaustedError) {
+		return { status: 429, code: error.code, message: error.message };
+	}
 	if (error instanceof RateLimitError) {
 		return { status: 429, code: 'RATE_LIMITED', message: error.message };
 	}
@@ -183,12 +268,68 @@ function softFailure(error: unknown): ReadError {
 	throw error;
 }
 
-async function softCall(run: ToolRunner, name: string, input: Json, ctx: ToolContext): Promise<Read> {
-	try {
-		return { ok: true, data: await run(name, input, ctx) };
-	} catch (error) {
-		return { ok: false, error: softFailure(error) };
+/** Why a failed read stops the whole walk: the condition holds for every later read too. */
+interface WalkStop {
+	reason: 'upstream_rate_limit' | 'shared_quota' | 'data_budget';
+	retryAfterSeconds?: number;
+	/** The typed error of a spent budget. */
+	budget?: LiveDataBudgetExhaustedError;
+}
+
+function seconds(value: unknown): number | undefined {
+	return typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.ceil(value) : undefined;
+}
+
+/**
+ * The stop a failed read asks for, or undefined when only that read failed.
+ * The keys may be shared, so each of these is true for every member:
+ *  - a spent live data budget (the typed error, re-raised by the read tools);
+ *  - a refusal of the House keys' shared quota: 503 `upstream_unavailable`
+ *    with the structured `shared_quota` field (#617), never the message text;
+ *  - an office rate limit (429).
+ */
+function stopOf(error: unknown): WalkStop | undefined {
+	if (error instanceof LiveDataBudgetExhaustedError) {
+		return { reason: 'data_budget', budget: error };
 	}
+	if (error instanceof OpsDeadlineExceededError && error.sharedQuota) {
+		return { reason: 'shared_quota', retryAfterSeconds: seconds(error.retryAfter) };
+	}
+	if (error instanceof ToolError) {
+		const details = asRecord(error.details);
+		if (error.status === 503 && error.code === ErrorCodes.upstream_unavailable && details?.shared_quota) {
+			return { reason: 'shared_quota', retryAfterSeconds: seconds(details.retry_after) };
+		}
+		if (error.status === 429) {
+			return { reason: 'upstream_rate_limit', retryAfterSeconds: seconds(details?.retry_after) };
+		}
+	}
+	if (error instanceof RateLimitError) {
+		return { reason: 'upstream_rate_limit', retryAfterSeconds: seconds(error.retryAfter) };
+	}
+	return undefined;
+}
+
+/** The office whose key (and budget) a sibling tool spends. */
+const OFFICE_OF_TOOL: Readonly<Record<string, PatentOffice>> = {
+	get_family: 'epo',
+	get_bibliography: 'epo',
+	get_us_grant: 'uspto',
+	search_office_action_citations: 'uspto',
+};
+
+const OFFICE_LABELS: Readonly<Record<PatentOffice, string>> = { epo: 'EPO OPS', uspto: 'USPTO ODP' };
+
+/**
+ * The budgeted reads one call may make on an office: a third of the daily
+ * budget (EXAMINER_BASELINE_BUDGET_DIVISOR), and never more than half of what
+ * was left when the call started. So one large family cannot spend the user's
+ * day (300 a day: at most 100 per call), and a call never takes a low budget
+ * to zero by itself. At least 1, so a read is tried and a spent budget answers
+ * its own typed error.
+ */
+export function callShare(budget: { remaining: number; cap: number }): number {
+	return Math.max(1, Math.min(Math.floor(budget.cap / EXAMINER_BASELINE_BUDGET_DIVISOR), Math.ceil(budget.remaining / 2)));
 }
 
 /** The requested member first, so the document the user asked about is always walked. */
@@ -197,107 +338,242 @@ function walkOrder(members: FamilyMember[], publication: string): FamilyMember[]
 	return index <= 0 ? members : [members[index], ...members.slice(0, index), ...members.slice(index + 1)];
 }
 
+/** Thrown inside a member when no further read may start: the member counts as not walked. */
+const OUT_OF_TIME = Symbol('out of time');
+
 /**
  * The I/O half of the tool. The family read is the walk itself: its failure
- * fails the call. Members are read MEMBER_CONCURRENCY at a time; no new member
- * starts after `budgetMs` (the clock is the host's).
+ * fails the call. Members are read MEMBER_CONCURRENCY at a time; no new read
+ * starts after `budgetMs` (the clock is the host's), and a read still in
+ * flight `graceMs` later is abandoned.
  */
 export async function collectBaseline(
 	publication: string,
 	run: ToolRunner,
 	ctx: ToolContext,
-	budgetMs: number = EXAMINER_BASELINE_BUDGET_MS
+	budgetMs: number = EXAMINER_BASELINE_BUDGET_MS,
+	graceMs: number = EXAMINER_BASELINE_GRACE_MS
 ): Promise<Collected> {
-	const now = () => ctx.connectors.host.now();
+	const { host } = ctx.connectors;
+	const now = () => host.now();
 	const deadline = now() + budgetMs;
-	const family = await run('get_family', { patent_number: publication }, ctx);
-	const collected: Collected = { publication, family, biblio: {}, usGrants: {}, enriched: {} };
-	const members = walkOrder(familyMembers(family, publication), publication);
-	// Claimed before the read starts, so two members that share a number read it once.
-	const claimedBiblio = new Set<string>();
-	const claimedApplications = new Set<string>();
-	const walked = new Set<string>();
-	let next = 0;
-	let stopped = false;
+	// What the workers share. An object, so a write inside a closure is seen by the type checker.
+	const walk: {
+		/** A stop status (key gate, sign-in, plan): every worker ends and the call answers the error. */
+		failed: boolean;
+		pastHardDeadline: boolean;
+		stop?: WalkStop;
+		/** The EPO share of this call is spent: the walk stops. */
+		epoShare?: DataBudgetStop;
+		/** The USPTO share is spent: enriched reads stop, the walk goes on. */
+		usptoShare?: DataBudgetStop;
+	} = { failed: false, pastHardDeadline: false };
 
-	let rateLimited = false;
-	let enrichedGrants = 0;
-	const capped: string[] = [];
-	/** Thrown inside a member when no further read may start: the member counts as not walked. */
-	const OUT_OF_TIME = Symbol('out of time');
-	const read = async (name: string, input: Json): Promise<Read> => {
-		if (stopped || rateLimited || now() >= deadline) {
+	// The hard deadline: one timer for the whole walk. A read that loses the race is abandoned.
+	let hardTimer: ReturnType<typeof setTimeout> | undefined;
+	const hardDeadline = new Promise<typeof OUT_OF_TIME>((resolve) => {
+		hardTimer = setTimeout(() => {
+			walk.pastHardDeadline = true;
+			resolve(OUT_OF_TIME);
+		}, budgetMs + graceMs);
+	});
+	const bounded = async (work: Promise<unknown>): Promise<unknown> => {
+		const first = await Promise.race([work, hardDeadline]);
+		if (first === OUT_OF_TIME) {
 			throw OUT_OF_TIME;
 		}
-		const result = await softCall(run, name, input, ctx);
-		if (!result.ok && result.error.status === 429) {
-			// An office rate limit: the keys may be shared, so no further read starts anywhere.
-			rateLimited = true;
-		}
-		return result;
+		return first;
 	};
 
-	const walkMember = async (member: FamilyMember) => {
-		for (const number of member.publications) {
-			if (claimedBiblio.has(number)) {
-				continue;
+	// The live data budget per office as it was when the call started. A host without the capability budgets nothing.
+	const budgetAtStart = new Map<PatentOffice, { remaining: number; cap: number }>();
+	/** Undefined while this call is inside its share of the office's budget; else what to tell the user. */
+	const shareSpent = (office: PatentOffice): DataBudgetStop | undefined => {
+		const state = host.liveDataBudget?.(office);
+		if (!state) {
+			return undefined;
+		}
+		let start = budgetAtStart.get(office);
+		if (!start) {
+			start = { remaining: state.remaining, cap: state.cap };
+			budgetAtStart.set(office, start);
+		}
+		const spentByCall = Math.max(0, start.remaining - state.remaining);
+		if (spentByCall < callShare(start)) {
+			return undefined;
+		}
+		const resetsAt = state.resetsAt.toISOString();
+		return {
+			office,
+			state: 'call_share',
+			spentByCall,
+			remaining: state.remaining,
+			cap: state.cap,
+			resetsAt,
+			message:
+				`This call spent its share of today's shared patent-data budget for ${OFFICE_LABELS[office]}: ` +
+				`${spentByCall} live calls (${state.remaining} of ${state.cap} are left; the budget resets at ${resetsAt}). ` +
+				'Call again to read more members: the reads already made are cached. ' +
+				`The user's own free ${OFFICE_LABELS[office]} key lifts the limit.`,
+		};
+	};
+
+	try {
+		// Record both budgets before the first read, so the family read counts in the share.
+		shareSpent('epo');
+		shareSpent('uspto');
+		const family = await bounded(run('get_family', { patent_number: publication }, ctx)).catch((error: unknown) => {
+			if (error === OUT_OF_TIME) {
+				throw new ToolError(
+					503,
+					ErrorCodes.upstream_unavailable,
+					'The family read did not answer within the time budget. Retry shortly.',
+					{ retry_after: 30 }
+				);
 			}
-			claimedBiblio.add(number);
-			collected.biblio[number] = await read('get_bibliography', { patent_number: number, include_designated_states: false });
-		}
+			throw error;
+		});
+		const collected: Collected = { publication, family, biblio: {}, usGrants: {}, enriched: {} };
+		const members = walkOrder(familyMembers(family, publication), publication);
+		// Claimed before the read starts, so two members that share a number read it once.
+		const claimedBiblio = new Set<string>();
+		const claimedApplications = new Set<string>();
+		const walked = new Set<string>();
+		let next = 0;
+		let readsOk = 0;
+		let enrichedGrants = 0;
+		const capped: string[] = [];
+		const budgetCapped: string[] = [];
+		const halted = () => walk.failed || walk.stop !== undefined || walk.pastHardDeadline || now() >= deadline;
 
-		const grantNumber = usGrantNumber(member.representative);
-		if (!grantNumber) {
-			return;
-		}
-		if (enrichedGrants >= EXAMINER_BASELINE_US_ENRICHED_CAP) {
-			capped.push(member.representative);
-			return;
-		}
-		enrichedGrants += 1;
-		const grant = await read('get_us_grant', { patent_number: grantNumber });
-		collected.usGrants[member.representative] = grant;
-		const application = grant.ok ? usApplicationNumber(grant.data) : null;
-		if (application && !claimedApplications.has(application)) {
-			claimedApplications.add(application);
-			collected.enriched[application] = await read('search_office_action_citations', {
-				application_number: application,
-				size: ENRICHED_PAGE_SIZE,
-				offset: 0,
-				examiner_cited_only: false,
-			});
-		}
-	};
-
-	const worker = async () => {
-		while (!stopped && !rateLimited && next < members.length && now() < deadline) {
-			const member = members[next++];
+		const read = async (name: string, input: Json): Promise<Read> => {
+			if (halted()) {
+				throw OUT_OF_TIME;
+			}
+			if (OFFICE_OF_TOOL[name] === 'epo') {
+				// The EPO reads are the walk: with the share spent, no further member can be read.
+				const spent = shareSpent('epo');
+				if (spent) {
+					walk.epoShare = spent;
+					walk.stop = { reason: 'data_budget' };
+					throw OUT_OF_TIME;
+				}
+			}
 			try {
-				await walkMember(member);
+				const data = await bounded(run(name, input, ctx));
+				readsOk += 1;
+				return { ok: true, data };
 			} catch (error) {
 				if (error === OUT_OF_TIME) {
-					return;
+					throw error;
 				}
-				// A stop status (key gate, sign-in, plan): end every worker, answer the error.
-				stopped = true;
-				throw error;
+				// softFailure rethrows what must fail the call, before any stop is recorded.
+				const failure = softFailure(error);
+				// An office rate limit, a busy shared quota, a spent budget: no further read starts anywhere.
+				walk.stop ??= stopOf(error);
+				return { ok: false, error: failure };
 			}
-			walked.add(member.representative);
-		}
-	};
-	await Promise.all(Array.from({ length: Math.min(MEMBER_CONCURRENCY, members.length) }, worker));
+		};
 
-	collected.walked = members.filter((m) => walked.has(m.representative)).map((m) => m.representative);
-	collected.capped = capped.filter((representative) => walked.has(representative));
-	const complete = walked.size === members.length;
-	collected.coverage = {
-		complete,
-		membersTotal: members.length,
-		membersWalked: walked.size,
-		budgetMs,
-		...(complete ? {} : { reason: rateLimited ? ('upstream_rate_limit' as const) : ('time_budget' as const) }),
-	};
-	return collected;
+		const walkMember = async (member: FamilyMember) => {
+			for (const number of member.publications) {
+				if (claimedBiblio.has(number)) {
+					continue;
+				}
+				claimedBiblio.add(number);
+				collected.biblio[number] = await read('get_bibliography', { patent_number: number, include_designated_states: false });
+			}
+
+			const grantNumber = usGrantNumber(member.representative);
+			if (!grantNumber) {
+				return;
+			}
+			if (enrichedGrants >= EXAMINER_BASELINE_US_ENRICHED_CAP) {
+				capped.push(member.representative);
+				return;
+			}
+			const usptoSpent = halted() ? undefined : shareSpent('uspto');
+			if (usptoSpent) {
+				walk.usptoShare ??= usptoSpent;
+				capped.push(member.representative);
+				budgetCapped.push(member.representative);
+				return;
+			}
+			enrichedGrants += 1;
+			const grant = await read('get_us_grant', { patent_number: grantNumber });
+			collected.usGrants[member.representative] = grant;
+			const application = grant.ok ? usApplicationNumber(grant.data) : null;
+			if (application && !claimedApplications.has(application)) {
+				claimedApplications.add(application);
+				collected.enriched[application] = await read('search_office_action_citations', {
+					application_number: application,
+					size: ENRICHED_PAGE_SIZE,
+					offset: 0,
+					examiner_cited_only: false,
+				});
+			}
+		};
+
+		const worker = async () => {
+			while (!halted() && next < members.length) {
+				const member = members[next++];
+				try {
+					await walkMember(member);
+				} catch (error) {
+					if (error === OUT_OF_TIME) {
+						return;
+					}
+					walk.failed = true;
+					throw error;
+				}
+				walked.add(member.representative);
+			}
+		};
+		await Promise.all(Array.from({ length: Math.min(MEMBER_CONCURRENCY, members.length) }, worker));
+
+		const spentBudget = walk.stop?.budget;
+		if (spentBudget && readsOk === 0) {
+			// The budget was spent before any member read answered: the usual 429 says it best.
+			throw spentBudget;
+		}
+
+		collected.walked = members.filter((m) => walked.has(m.representative)).map((m) => m.representative);
+		collected.capped = capped.filter((representative) => walked.has(representative));
+		const cappedByBudget = budgetCapped.filter((representative) => walked.has(representative));
+		if (cappedByBudget.length) {
+			collected.budgetCapped = cappedByBudget;
+		}
+		// A stop refused at least one read, so the Baseline is partial even when every member was started.
+		const complete = walked.size === members.length && walk.stop === undefined;
+		const reason = complete ? undefined : (walk.stop?.reason ?? 'time_budget');
+		const dataBudget: DataBudgetStop | undefined = spentBudget
+			? {
+					office: spentBudget.provider,
+					state: 'spent',
+					code: spentBudget.code,
+					resetsAt: spentBudget.resetsAt.toISOString(),
+					message: spentBudget.message,
+					...host.errorDetails?.(spentBudget),
+				}
+			: reason === 'data_budget'
+				? walk.epoShare
+				: cappedByBudget.length
+					? walk.usptoShare
+					: undefined;
+		const retryAfterSeconds = complete ? undefined : walk.stop?.retryAfterSeconds;
+		collected.coverage = {
+			complete,
+			membersTotal: members.length,
+			membersWalked: walked.size,
+			budgetMs,
+			...(reason ? { reason } : {}),
+			...(retryAfterSeconds !== undefined ? { retryAfterSeconds } : {}),
+			...(dataBudget ? { dataBudget } : {}),
+		};
+		return collected;
+	} finally {
+		clearTimeout(hardTimer);
+	}
 }
 
 // ============================================================================
@@ -494,8 +770,11 @@ export interface Gap {
 	/** The member's representative publication. */
 	member: string;
 	source: typeof SOURCE_OPS | typeof SOURCE_ENRICHED;
-	/** `not_walked`: the time budget ran out before this member was read (see `coverage`). */
-	/** `capped`: a US grant over the per-call cap of enriched reads (EXAMINER_BASELINE_US_ENRICHED_CAP). */
+	/**
+	 * `not_walked`: the walk stopped before this member was read (`coverage.reason` says why).
+	 * `capped`: a US grant whose enriched citations were not read: over the per-call cap
+	 * (EXAMINER_BASELINE_US_ENRICHED_CAP), or the USPTO live data budget (`coverage.dataBudget`).
+	 */
 	reason: 'no_citation_record' | 'read_failed' | 'not_resolved' | 'not_walked' | 'capped';
 	message: string;
 }
@@ -517,8 +796,41 @@ export interface Baseline {
 	documentsTotal?: number;
 	/** Rows in `documents[]` of this answer: the first `limit` of `documentsTotal`. */
 	documentsReturned?: number;
+	/** Members read in the whole Baseline. Set on the answer, with `membersWalkedReturned`. */
+	membersWalkedTotal?: number;
+	/** Entries in `membersWalked[]` of this answer: the requested member first, then family order. */
+	membersWalkedReturned?: number;
+	/** Gap rows in the whole Baseline. Set on the answer, with `gapsReturned`. */
+	gapsTotal?: number;
+	/** Rows in `gaps[]` of this answer: the requested member's first, then read gaps, then `capped`, then `not_walked`. */
+	gapsReturned?: number;
+	/** Every gap row counted by reason and source, with the count per office. Set on the answer. */
+	gapSummary?: GapSummary[];
 	/** How much of the family was read. `complete: false` means the `not_walked` gap rows are unread members. */
 	coverage?: Coverage;
+}
+
+export interface GapSummary {
+	reason: Gap['reason'];
+	source: Gap['source'];
+	count: number;
+	byOffice: Record<string, number>;
+}
+
+/** Why the walk stopped, as a `not_walked` gap row says it. */
+function stopText(coverage: Coverage | undefined): string {
+	switch (coverage?.reason) {
+		case 'upstream_rate_limit':
+			return 'an office rate limit stopped the walk';
+		case 'shared_quota':
+			return "FlowLeap's shared office quota was busy and stopped the walk";
+		case 'data_budget':
+			return coverage.dataBudget?.state === 'call_share'
+				? "this call spent its share of today's shared patent-data budget"
+				: "today's shared patent-data budget is spent";
+		default:
+			return 'the time budget ran out';
+	}
 }
 
 /** Build the Baseline from the raw answers. Pure: no I/O, no model. */
@@ -549,7 +861,7 @@ export function assembleBaseline(collected: Collected): Baseline {
 				source: SOURCE_OPS,
 				reason: 'not_walked',
 				message:
-					`not read: ${coverage?.reason === 'upstream_rate_limit' ? 'an office rate limit stopped the walk' : 'the time budget ran out'} after ${coverage?.membersWalked ?? read.size} of ` +
+					`not read: ${stopText(coverage)} after ${coverage?.membersWalked ?? read.size} of ` +
 					`${coverage?.membersTotal ?? members.length} family members (${member.representative})`,
 			});
 			continue;
@@ -585,7 +897,7 @@ export function assembleBaseline(collected: Collected): Baseline {
 					member: member.representative,
 					source: SOURCE_ENRICHED,
 					reason: usptoEnriched.status,
-					message: enrichedGapMessage(member.representative, usptoEnriched),
+					message: enrichedGapMessage(member.representative, usptoEnriched, collected.budgetCapped?.includes(member.representative) === true),
 				});
 			}
 		}
@@ -622,12 +934,15 @@ function compareStrings(a: string, b: string): number {
 	return a < b ? -1 : a > b ? 1 : 0;
 }
 
-function enrichedGapMessage(representative: string, enriched: EnrichedRead): string {
+function enrichedGapMessage(representative: string, enriched: EnrichedRead, byBudget = false): string {
 	const application = enriched.applicationNumber ?? '?';
 	switch (enriched.status) {
 		case 'not_resolved':
 			return `US application number not resolved for ${representative}${describeError(enriched.error)}`;
 		case 'capped':
+			if (byBudget) {
+				return `USPTO enriched citations not read for ${representative}: this call spent its share of today's shared patent-data budget for USPTO ODP`;
+			}
 			return `USPTO enriched citations not read for ${representative}: one call reads them for ${EXAMINER_BASELINE_US_ENRICHED_CAP} US grants (the USPTO rate limit)`;
 		case 'read_failed':
 			return `could not read USPTO enriched citations for ${representative} (application ${application})${describeError(enriched.error)}`;
@@ -913,10 +1228,16 @@ export const EXAMINER_BASELINE_DESCRIPTION =
 	'Each non-patent row (`npl`) carries `nplWork`: its OpenAlex record (title, DOI, abstract preview) when `status` ' +
 	'is matched, similar works under `candidates` when none is certain, or why there is none; `nplResolution` counts them. ' +
 	'A large family is read within a time budget, the requested member first: `coverage.complete: false` means the ' +
-	'`not_walked` gap rows are members not read (`coverage.reason`: time_budget, or upstream_rate_limit when an office ' +
-	'answered 429), so say the Baseline is partial; never report them as "nothing cited". USPTO enriched citations are ' +
+	'`not_walked` gap rows are members not read, so say the Baseline is partial; never report them as "nothing cited". ' +
+	'`coverage.reason` says why: time_budget; upstream_rate_limit (an office answered 429); shared_quota (FlowLeap\'s shared ' +
+	'office quota was busy; retry after `coverage.retryAfterSeconds`); data_budget (the user\'s shared patent-data budget). ' +
+	'When `coverage.dataBudget` is present, tell the user its `message`: `state` spent means today\'s budget is used up, ' +
+	'call_share means this call spent its share (a third of the daily budget per office) and a later call reads more. ' +
+	'A partial Baseline is not cached, but the reads it made are, so the next call goes further. USPTO enriched citations are ' +
 	`read for ${EXAMINER_BASELINE_US_ENRICHED_CAP} US grants per call, the requested one first; the rest are \`capped\` gap rows. ` +
-	'`documents[]` holds the first `limit` rows (default 100, examiner-cited first) of `documentsTotal`. ' +
+	`The answer is cut to size: \`documents[]\` holds the first \`limit\` rows (default ${EXAMINER_BASELINE_DEFAULT_LIMIT}, examiner-cited first) of ` +
+	`\`documentsTotal\`, \`membersWalked[]\` the first \`members_limit\` (default ${EXAMINER_BASELINE_DEFAULT_MEMBERS_LIMIT}) of \`membersWalkedTotal\`, ` +
+	`\`gaps[]\` the first \`gaps_limit\` (default ${EXAMINER_BASELINE_DEFAULT_GAPS_LIMIT}) of \`gapsTotal\`; \`gapSummary\` counts every gap by reason, source and office. ` +
 	'Cite the Baseline from this tool; do not rebuild it from the individual reads.';
 
 /**
@@ -925,16 +1246,41 @@ export const EXAMINER_BASELINE_DESCRIPTION =
  * `lookup_failed`; it never fails the Baseline. Mutates and returns `baseline`.
  */
 export async function attachNplWorks(baseline: Baseline, run: ToolRunner, ctx: ToolContext): Promise<Baseline> {
+	await attachNplWorksWithin(baseline, run, ctx);
+	return baseline;
+}
+
+/**
+ * attachNplWorks with a hard limit: lookups that take longer than `withinMs`
+ * are abandoned as a whole (nothing half-attached) and every NPL row is
+ * `skipped`. True when the records were attached.
+ */
+async function attachNplWorksWithin(baseline: Baseline, run: ToolRunner, ctx: ToolContext, withinMs?: number): Promise<boolean> {
 	const rows = baseline.documents.filter((d) => d.npl);
-	const { byReference, stats } = await resolveNplReferences(
+	const lookups = resolveNplReferences(
 		rows.map((d) => d.npl as string),
 		async (reference) => (await run('get_npl_work', { reference }, ctx)) as NplResolution
 	);
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	const resolved =
+		withinMs === undefined
+			? await lookups
+			: await Promise.race([
+					lookups,
+					new Promise<null>((resolve) => {
+						timer = setTimeout(() => resolve(null), Math.max(0, withinMs));
+					}),
+				]).finally(() => clearTimeout(timer));
+	if (!resolved) {
+		skipNplWorks(baseline);
+		return false;
+	}
+	const { byReference, stats } = resolved;
 	for (const row of rows) {
 		row.nplWork = byReference.get(row.npl as string) ?? SKIPPED;
 	}
 	baseline.nplResolution = stats;
-	return baseline;
+	return true;
 }
 
 /**
@@ -951,22 +1297,41 @@ export function skipNplWorks(baseline: Baseline): Baseline {
 	return baseline;
 }
 
-/** True when any read behind the Baseline failed (a biblio, grant, enriched or NPL read with an error). */
-function hasFailedRead(baseline: Baseline): boolean {
+/**
+ * A failure that can go away on a later call: no status (a read that never
+ * answered), a timeout (408), a rate limit or a spent budget (429), an
+ * office-side fault (5xx). Any other 4xx is permanent: the office answers the
+ * same every time (a 404, or the 422 of a number such as SG10201707569YA), so
+ * it is a stable gap row.
+ */
+export function isTransientFailure(error: ReadError | undefined): boolean {
+	if (!error || error.status === null) {
+		return true;
+	}
+	return error.status === 408 || error.status === 429 || error.status >= 500;
+}
+
+/**
+ * True when a read behind the Baseline failed in a way a later call can mend
+ * (a biblio, grant, enriched or NPL read). Such a Baseline is not cached. A
+ * permanent failure does not count: it would keep its family out of the cache
+ * for ever.
+ */
+export function hasTransientFailure(baseline: Baseline): boolean {
 	if ((baseline.nplResolution?.failed ?? 0) > 0) {
 		return true;
 	}
 	return baseline.membersWalked.some((member) =>
-		member.publications.some((p) => p.status === 'read_failed') ||
-		member.usptoEnriched?.status === 'read_failed' ||
-		member.usptoEnriched?.error !== undefined
+		member.publications.some((p) => p.status === 'read_failed' && isTransientFailure(p.error)) ||
+		(member.usptoEnriched !== undefined &&
+			(member.usptoEnriched.status === 'read_failed' || member.usptoEnriched.error !== undefined) &&
+			isTransientFailure(member.usptoEnriched.error))
 	);
 }
 
 /**
- * The answer: the first `limit` matrix rows (examiner-cited first), with the
- * whole matrix's size beside them. The cache keeps the whole Baseline, so a
- * higher `limit` costs no second walk. Never mutates `baseline`.
+ * The first `limit` matrix rows (examiner-cited first), with the whole
+ * matrix's size beside them. Never mutates `baseline`.
  */
 export function limitDocuments(baseline: Baseline, limit: number): Baseline {
 	return {
@@ -977,11 +1342,69 @@ export function limitDocuments(baseline: Baseline, limit: number): Baseline {
 	};
 }
 
+export interface AnswerLimits {
+	limit: number;
+	membersLimit: number;
+	gapsLimit: number;
+}
+
+/** 0: a gap of the requested member; 1: a read gap; 2: `capped`; 3: `not_walked` (the summary counts those). */
+function gapRank(gap: Gap, requested: string | undefined): number {
+	if (gap.member === requested) {
+		return 0;
+	}
+	return gap.reason === 'not_walked' ? 3 : gap.reason === 'capped' ? 2 : 1;
+}
+
+/** Every gap row counted by reason and source, in first-seen order. */
+export function summarizeGaps(gaps: Gap[]): GapSummary[] {
+	const groups = new Map<string, GapSummary>();
+	for (const gap of gaps) {
+		const key = `${gap.reason}|${gap.source}`;
+		let group = groups.get(key);
+		if (!group) {
+			group = { reason: gap.reason, source: gap.source, count: 0, byOffice: {} };
+			groups.set(key, group);
+		}
+		group.count += 1;
+		group.byOffice[gap.office] = (group.byOffice[gap.office] ?? 0) + 1;
+	}
+	return [...groups.values()];
+}
+
+/**
+ * The answer: the first `limit` matrix rows, the first `membersLimit` members
+ * (the requested one first) and the first `gapsLimit` gap rows (the most
+ * specific first), each list with its total, and `gapSummary` over every gap.
+ * The cache keeps the whole Baseline, so a higher limit costs no second walk
+ * of a complete Baseline. Never mutates `baseline`.
+ */
+export function limitAnswer(baseline: Baseline, limits: AnswerLimits): Baseline {
+	const requested = baseline.membersWalked.find(
+		(m) => m.representativePublication === baseline.publication || m.publications.some((p) => p.publication === baseline.publication)
+	);
+	const members = requested ? [requested, ...baseline.membersWalked.filter((m) => m !== requested)] : baseline.membersWalked;
+	const requestedMember = requested?.representativePublication ?? baseline.publication;
+	// A stable sort: within one rank the rows keep family order.
+	const gaps = [...baseline.gaps].sort((a, b) => gapRank(a, requestedMember) - gapRank(b, requestedMember));
+	return {
+		...limitDocuments(baseline, limits.limit),
+		membersWalked: members.slice(0, limits.membersLimit),
+		membersWalkedTotal: members.length,
+		membersWalkedReturned: Math.min(limits.membersLimit, members.length),
+		gaps: gaps.slice(0, limits.gapsLimit),
+		gapsTotal: gaps.length,
+		gapsReturned: Math.min(limits.gapsLimit, gaps.length),
+		gapSummary: summarizeGaps(baseline.gaps),
+	};
+}
+
 /**
  * The tool, bound to a runner over the office tools' own handlers. One call
- * fans out to about ten upstream reads (a biblio per family publication, a
- * grant and an enriched read per US grant), so a host that rate-limits per
- * tool gives it a lower limit (the backend: 10 per minute).
+ * fans out to many upstream reads (a biblio per family publication, a grant
+ * and an enriched read per US grant: ten for a small family, hundreds for a
+ * large one), so a host that rate-limits per tool gives it a lower limit (the
+ * backend: 10 per minute).
  */
 export function examinerBaselineTool(run: ToolRunner): ToolDefinition {
 	return tool({
@@ -1003,6 +1426,26 @@ export function examinerBaselineTool(run: ToolRunner): ToolDefinition {
 					`Matrix rows to return, examiner-cited first (default ${EXAMINER_BASELINE_DEFAULT_LIMIT}, max ${EXAMINER_BASELINE_MAX_LIMIT}). ` +
 						'`documentsTotal` gives the size of the whole matrix; ask again with a higher limit only when the rest is needed.'
 				),
+			members_limit: z
+				.number()
+				.int()
+				.min(1)
+				.max(EXAMINER_BASELINE_MAX_LIMIT)
+				.default(EXAMINER_BASELINE_DEFAULT_MEMBERS_LIMIT)
+				.describe(
+					`Entries of \`membersWalked[]\` to return, the requested member first (default ${EXAMINER_BASELINE_DEFAULT_MEMBERS_LIMIT}, max ${EXAMINER_BASELINE_MAX_LIMIT}). ` +
+						'`membersWalkedTotal` gives the number of members read.'
+				),
+			gaps_limit: z
+				.number()
+				.int()
+				.min(1)
+				.max(EXAMINER_BASELINE_MAX_LIMIT)
+				.default(EXAMINER_BASELINE_DEFAULT_GAPS_LIMIT)
+				.describe(
+					`Rows of \`gaps[]\` to return (default ${EXAMINER_BASELINE_DEFAULT_GAPS_LIMIT}, max ${EXAMINER_BASELINE_MAX_LIMIT}). ` +
+						'`gapsTotal` gives the number of gap rows and `gapSummary` counts all of them by reason, source and office.'
+				),
 		}),
 		handler: async (input, ctx) => {
 			const publication = input.publication.trim();
@@ -1013,20 +1456,30 @@ export function examinerBaselineTool(run: ToolRunner): ToolDefinition {
 				publication,
 			});
 			const { cache } = ctx.connectors.host;
+			const limits: AnswerLimits = { limit: input.limit, membersLimit: input.members_limit, gapsLimit: input.gaps_limit };
 			const cached = await cache?.get<Baseline>(cacheKey);
 			if (cached !== undefined && cached !== null) {
 				recordCacheRead(true);
-				return limitDocuments(structuredClone(cached), input.limit);
+				return limitAnswer(structuredClone(cached), limits);
 			}
-			const deadline = ctx.connectors.host.now() + EXAMINER_BASELINE_BUDGET_MS;
+			const now = () => ctx.connectors.host.now();
+			const deadline = now() + EXAMINER_BASELINE_BUDGET_MS;
 			const assembled = assembleBaseline(await collectBaseline(publication, run, ctx));
-			const nplInTime = deadline - ctx.connectors.host.now() >= NPL_MIN_REMAINING_MS;
-			const baseline = nplInTime ? await attachNplWorks(assembled, run, ctx) : skipNplWorks(assembled);
-			// A failed read is transient, and a partial walk is not the Baseline: cache neither.
-			if (!hasFailedRead(baseline) && baseline.coverage?.complete !== false && nplInTime) {
+			const nplInTime = deadline - now() >= NPL_MIN_REMAINING_MS;
+			// The OpenAlex lookups share the walk's hard deadline: the budget plus the grace.
+			const nplRead = nplInTime && (await attachNplWorksWithin(assembled, run, ctx, deadline + EXAMINER_BASELINE_GRACE_MS - now()));
+			const baseline = nplRead ? assembled : skipNplWorks(assembled);
+			// Cache the whole Baseline only: not a partial walk, not one a budget cut short, not one
+			// with a failure a later call can mend. A permanent 4xx read is a stable gap and is cached.
+			if (
+				!hasTransientFailure(baseline) &&
+				baseline.coverage?.complete !== false &&
+				baseline.coverage?.dataBudget === undefined &&
+				nplRead
+			) {
 				await cache?.set(cacheKey, structuredClone(baseline), BASELINE_TTL);
 			}
-			return limitDocuments(baseline, input.limit);
+			return limitAnswer(baseline, limits);
 		},
 	});
 }

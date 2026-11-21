@@ -73,8 +73,11 @@ Five tools read only free public APIs, so every host runs them on its own keys
 `get_citation_stats` (USPTO ODP enriched citations, `usptoOdp`), and
 `examiner_baseline` (`epoOps`; it also spends the ODP key and reads OpenAlex).
 The Examiner Baseline runs its sibling office tools in process over the same
-`ToolContext`, and caches its result in the host cache for 24 hours unless a
-read failed.
+`ToolContext`, and caches its result in the host cache for 24 hours when the
+walk was complete and no read failed in a way a later call can mend (a 5xx, a
+timeout, a 429; a permanent 4xx is a stable gap row). A host that budgets its
+keys per user supplies `liveDataBudget(office)`: one call then spends at most
+its share of that budget (`callShare`).
 
 `get_patent_image` renders PDF pages with PDFium (`@hyzyla/pdfium`, pure WASM),
 PNG through `pngjs` and JPEG through `jpeg-js`. The WASM module loads once per

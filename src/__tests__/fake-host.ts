@@ -30,6 +30,7 @@ export interface FakeHostOptions {
 	settings?: ConnectorHost['settings'];
 	ocr?: ConnectorHost['ocr'];
 	usFulltext?: ConnectorHost['usFulltext'];
+	liveDataBudget?: ConnectorHost['liveDataBudget'];
 }
 
 export interface FakeHost extends ConnectorHost {
@@ -107,6 +108,7 @@ export function createFakeHost(options: FakeHostOptions = {}): FakeHost {
 		signal: () => host.callerSignal,
 		ocr: options.ocr,
 		usFulltext: options.usFulltext,
+		liveDataBudget: options.liveDataBudget,
 		settings: options.settings,
 	};
 	return host;

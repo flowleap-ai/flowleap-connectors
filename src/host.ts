@@ -277,6 +277,14 @@ export interface ConnectorHost {
 	 * spending anything on an abandoned request. Absent: never aborted.
 	 */
 	signal?(): AbortSignal | undefined;
+	/**
+	 * The caller's live data budget for one office, read only (ADR 0026): what is
+	 * left today, the daily cap, when it resets. Undefined: the caller's reads of
+	 * that office are not budgeted (an own key, or a host with no budget). A
+	 * compound tool reads it to keep one call inside a fair share
+	 * (`examiner_baseline`). Absent: nothing is budgeted.
+	 */
+	liveDataBudget?(office: PatentOffice): { remaining: number; cap: number; resetsAt: Date } | undefined;
 	readonly ocr?: ConnectorOcr;
 	/** The US full-text source (ADR 0024). Absent: US claims are `not_configured`. */
 	readonly usFulltext?: ConnectorUsFulltext;
