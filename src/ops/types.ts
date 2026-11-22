@@ -32,7 +32,7 @@
  * figure binaries and the heavy claims/description fetches, against paid EPO
  * quota. A datum that cannot afford that keeps the finer lever the module
  * already uses — a `-vN` suffix in its own datum string
- * (`publication-v4:claims`, `legal-v3`). Those suffixes are why some datums
+ * (`publication-v5:claims`, `legal-v3`). Those suffixes are why some datums
  * survived earlier shape changes and `family`, which never had one, did not.
  *
  * The OPS counterpart of GRAPH_RESPONSE_SHAPE_VERSION

@@ -105,6 +105,7 @@ export { isClientGone, throwIfClientGone, abortableSleep, withClientAbort } from
 
 // ── Pure utilities ──────────────────────────────────────────────────────────
 export * from './patent-number.js';
+export { inlineMath, inlineMathMarkup, inlineMathRuns, joinMathTokens } from './math-text.js';
 export * from './representative-publication.js';
 export * from './dossier-links.js';
 export * from './ops/types.js';

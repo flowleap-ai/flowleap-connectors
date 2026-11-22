@@ -1,4 +1,5 @@
 import { parseStringPromise } from "xml2js";
+import { inlineMathMarkup, joinMathTokens } from "../math-text.js";
 import type { PriorityClaim } from "./types.js";
 
 // Regex pattern for removing namespace prefixes
@@ -71,6 +72,21 @@ function transformNode(node: any): any {
   return node;
 }
 
+/** Marks each end of a formula in the ordered claim text; replaced with one space, with the blanks around it. */
+const MATH_MARK = "\uE000";
+const MATH_EDGE = /[ \t]*\uE000[ \t]*/g;
+
+/** The text tokens of a MathML formula, in source order, each without line breaks. */
+function mathTokens(node: any): string[] {
+  if (typeof node === "string") return [node];
+  if (!node || typeof node !== "object") return [];
+  const children = node["$$"];
+  if (!Array.isArray(children)) return typeof node._ === "string" ? [node._] : [];
+  return children.flatMap(child =>
+    cleanKey(child["#name"] ?? "") === "__text__" ? [String(child._ ?? "")] : mathTokens(child)
+  ).map(token => token.replace(/\s+/g, " ").trim()).filter(Boolean);
+}
+
 /** Read XML's ordered children, not xml2js's grouped text/element properties. */
 function orderedClaimText(node: any): string {
   if (typeof node === "string") return node;
@@ -81,6 +97,14 @@ function orderedClaimText(node: any): string {
     const name = cleanKey(child["#name"] ?? "");
     if (name === "__text__") return child._ ?? "";
     if (name === "br") return "\n";
+    if (name === "math" || name === "maths") {
+      // A formula is one inline string. The white space between its MathML
+      // elements is source layout: read as text it put each token of the
+      // formula on its own line. A formula with no text (an image only) keeps
+      // the old reading.
+      const tokens = mathTokens(child);
+      if (tokens.length > 0) return `${MATH_MARK}${joinMathTokens(tokens)}${MATH_MARK}`;
+    }
     const text = orderedClaimText(child);
     return name === "claim-text" || name === "p" ? `\n${text}\n` : text;
   }).join("");
@@ -97,7 +121,10 @@ function preserveClaimTextOrder(node: any): any {
     if (key === "$$" || key === "#name") continue;
     if (cleanKey(key) === "claim-text") {
       const paragraphs = Array.isArray(value) ? value : [value];
-      result[key] = paragraphs.map(paragraph => orderedClaimText(paragraph)
+      // inlineMathMarkup: text-only full text can carry a formula as escaped
+      // markup, which is literal `<math>` text after the XML parse.
+      result[key] = paragraphs.map(paragraph => inlineMathMarkup(orderedClaimText(paragraph))
+        .replace(MATH_EDGE, " ")
         .replace(/[ \t]*\n[ \t]*/g, "\n").replace(/\n{2,}/g, "\n").trim());
     } else {
       result[key] = preserveClaimTextOrder(value);

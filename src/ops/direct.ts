@@ -456,7 +456,11 @@ export async function getClaims(
   const cleanedDoc = lookup.docId;
 
   return cachedProviderRead<ClaimsResponse>(ctx.host, {
-    cacheKey: epoCacheKey("publication-v4:claims", `${cleanedDoc}:${language}`),
+    // v5: a MathML formula in a claim is one inline string (xml-to-json.ts
+    // orderedClaimText). The datum's own suffix, not OPS_RESPONSE_SHAPE_VERSION:
+    // only the claims text changed, and a module-wide bump cold-starts every
+    // EPO read against the office quota.
+    cacheKey: epoCacheKey("publication-v5:claims", `${cleanedDoc}:${language}`),
     ttlSeconds: EPO_CACHE_TTL_SECONDS.claims,
     fetchFresh: async () => {
       // IMPORTANT: Use application/fulltext+xml for fulltext endpoints
