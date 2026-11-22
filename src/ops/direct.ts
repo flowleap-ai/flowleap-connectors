@@ -67,6 +67,7 @@ import type {
   UnitaryPatentResponse,
 } from "./types.js";
 import { cleanDocumentId } from "./utils.js";
+import { OpsFaultError } from "./fault.js";
 import { publicationLookup, selectPublication } from "./publication.js";
 import {
   extractBiblio,
@@ -166,11 +167,48 @@ function epoCacheKey(datum: string, qualifier: string): string {
  * malformed query fails with 400 CLIENT.* codes.
  */
 function isOpsNoSearchResults(error: unknown): boolean {
+  // fetchOpsXml gives the fault as the `cause` of the not_found it maps it to.
+  const fault = error instanceof OpsFaultError ? error : (error as { cause?: unknown } | null)?.cause;
+  if (fault instanceof OpsFaultError) {
+    return fault.status === 404 && fault.faultCode === "SERVER.EntityNotFound";
+  }
   const message = error instanceof Error ? error.message : "";
   return (
     message.includes("OPS error 404") &&
     message.includes("SERVER.EntityNotFound")
   );
+}
+
+/**
+ * The number an OPS document path reads (`…/publication/docdb/EP.9999999.A1/biblio`
+ * → `EP9999999A1`), so a not-found answer can name it. A search path, or a path
+ * of another form, has none.
+ */
+function opsPathSubject(path: string | undefined): string | undefined {
+  const match = path && /\/(?:docdb|epodoc|original)\/([^/?]+)/.exec(path);
+  if (!match) return undefined;
+  let segment = match[1];
+  try {
+    segment = decodeURIComponent(segment);
+  } catch {
+    // Not percent-encoded: use the segment as it is.
+  }
+  const subject = segment.replace(/[^A-Za-z0-9]/g, "");
+  return subject || undefined;
+}
+
+/**
+ * The message of an OPS not-found: short, for a human, with the number when
+ * the path has one, and with the fault code and message of OPS in plain text.
+ * Never the fault XML.
+ */
+function opsNotFoundMessage(error: OpsFaultError, path?: string): string {
+  const subject = opsPathSubject(path);
+  const fault = [error.faultCode, error.faultMessage].filter(Boolean).join(": ");
+  const lead = subject
+    ? `EPO OPS has no record for ${subject}. Make sure that the number, the country code and the kind code are correct.`
+    : "EPO OPS found no record for this request.";
+  return fault ? `${lead} (OPS: ${fault})` : lead;
 }
 
 /**
@@ -181,7 +219,12 @@ function isOpsNoSearchResults(error: unknown): boolean {
  * routes historically applied, kept for byte-compatible adapters); anything
  * else stays as-is and maps to the generic 502 upstream_error.
  */
-function asEpoUpstreamError(error: unknown): unknown {
+function asEpoUpstreamError(error: unknown, path?: string): unknown {
+  if (error instanceof OpsFaultError && error.status === 404) {
+    // The fault stays reachable as `cause`: a search reads its code to tell a
+    // zero-hit answer from a missing document (isOpsNoSearchResults).
+    return Object.assign(new UpstreamError(404, "not_found", opsNotFoundMessage(error, path)), { cause: error });
+  }
   if (
     error instanceof DataKeysRequiredError ||
     error instanceof ProviderKeyInvalidError ||
@@ -224,7 +267,7 @@ async function fetchOpsXml(
   try {
     return await opsFetch(ctx, path, range ? { acceptType, range } : { acceptType });
   } catch (error) {
-    throw asEpoUpstreamError(error);
+    throw asEpoUpstreamError(error, path);
   }
 }
 

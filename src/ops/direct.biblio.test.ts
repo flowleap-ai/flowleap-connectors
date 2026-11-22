@@ -24,6 +24,7 @@ import { DataKeysRequiredError } from '../errors.js';
 import { createConnectors, type Connectors } from '../index.js';
 import type { ODPApplicationRecord } from '../uspto-odp/patent-search.js';
 import { BIBLIO_CACHE_TTL_SECONDS } from './direct.js';
+import { OpsFaultError } from './fault.js';
 import { opsFetch } from './fetch.js';
 
 // No live EPO calls: the authenticated fetch is mocked at the module seam and
@@ -217,6 +218,25 @@ describe('getBiblio — typed errors through the unified envelope', () => {
 			status: 404,
 			error: { code: 'not_found', message: 'OPS error 404: Document not found' },
 		});
+	});
+
+	it('EPO 404 fault → not_found envelope that names the number and has no XML', async () => {
+		mockOpsFetch.mockRejectedValue(
+			new OpsFaultError(404, { code: 'SERVER.EntityNotFound', message: 'No results found' })
+		);
+
+		// The form the test user sent: spaces in the number.
+		const result = await ops.getBiblio('EP 9 999 999');
+
+		if (result.ok) throw new Error('expected failure');
+		expect(result.status).toBe(404);
+		expect(result.body.error).toEqual({
+			code: 'not_found',
+			message:
+				'EPO OPS has no record for EP9999999. Make sure that the number, the country code and the kind code are correct. ' +
+				'(OPS: SERVER.EntityNotFound: No results found)',
+		});
+		expect(result.body.error.message).not.toMatch(/[<>]|xmlns/);
 	});
 
 	it('EPO 429 → rate_limit_exceeded envelope', async () => {

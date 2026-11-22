@@ -20,6 +20,7 @@ import {
   waitSecondsFrom,
   type SleepBudget,
 } from "./deadline.js";
+import { OpsFaultError, parseOpsFault } from "./fault.js";
 import { applyThrottling, handleThrottleResponse } from "./throttle.js";
 
 /**
@@ -225,11 +226,13 @@ export async function opsFetch(
             message: `${OPS_SERVICE_NAME} is temporarily unavailable (upstream ${response.status}). Please retry the same query shortly.`,
           });
         }
-        // Non-transient (4xx): preserve the historical status-carrying Error so
-        // 404/429 keep mapping to their codes; cap the body so nothing large
-        // (or HTML) leaks into the message.
+        // Non-transient (4xx): a typed error with the historical `OPS error
+        // <status>` message start, so 404/429 keep mapping to their codes. The
+        // message carries the fault code and the fault message that OPS put in
+        // the body, never the body: raw fault XML (or proxy HTML) must not go
+        // into an answer.
         const text = await response.text();
-        throw new Error(`OPS error ${response.status}: ${text.slice(0, 300)}`);
+        throw new OpsFaultError(response.status, parseOpsFault(text));
       }
 
       if (binary) {
@@ -260,6 +263,13 @@ export async function opsFetch(
         throw error;
       }
       throwIfClientGone(host);
+
+      // OPS said that the record is not there, or that the request is wrong.
+      // The same request gets the same answer, and each retry spends the
+      // quota of the office: surface it now.
+      if (error instanceof OpsFaultError && (error.status === 404 || error.status === 400)) {
+        throw error;
+      }
 
       // The request budget is spent (thrown by a sleep site above). Retrying is
       // exactly what must not happen: surface the 503 + Retry-After now.
