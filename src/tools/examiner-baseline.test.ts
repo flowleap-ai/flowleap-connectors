@@ -268,6 +268,18 @@ describe('collectBaseline — which failures become gaps', () => {
 		]);
 	});
 
+	it('reads every cited reference of a publication (view full), not the page of a chat answer', async () => {
+		const inputs: Array<Record<string, unknown>> = [];
+		const run: ToolRunner = async (name, input) => {
+			if (name === 'get_family') return family;
+			inputs.push(input);
+			return { citedReferences: [] };
+		};
+		await collectBaseline('EP1B1', run, CTX);
+		expect(inputs.length).toBeGreaterThan(0);
+		expect(inputs.every((input) => input.view === 'full')).toBe(true);
+	});
+
 	it('stops the walk on a key gate, sign-in or plan failure', async () => {
 		const stopped = [];
 		for (const error of [

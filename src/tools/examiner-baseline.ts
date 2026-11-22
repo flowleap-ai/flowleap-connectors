@@ -481,7 +481,12 @@ export async function collectBaseline(
 					continue;
 				}
 				claimedBiblio.add(number);
-				collected.biblio[number] = await read('get_bibliography', { patent_number: number, include_designated_states: false });
+				collected.biblio[number] = await read('get_bibliography', {
+					patent_number: number,
+					include_designated_states: false,
+					// Every cited reference: the matrix counts them all, not the page of a chat answer.
+					view: 'full',
+				});
 			}
 
 			const grantNumber = usGrantNumber(member.representative);

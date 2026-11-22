@@ -5,10 +5,11 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { describe, expect, it } from 'vitest';
-import type { FamilyResponse, LegalResponse } from '../ops/types.js';
+import type { CitedReference, FamilyResponse, LegalResponse } from '../ops/types.js';
 import type { ODPDocumentsResponse } from '../uspto-odp/documents.js';
 import type { ODPSearchResponse } from '../uspto-odp/patent-search.js';
 import {
+	CITED_REFERENCES_DEFAULT_LIMIT,
 	DOCUMENTS_DEFAULT_LIMIT,
 	FAMILY_DEFAULT_LIMIT,
 	LEGAL_STATUS_DEFAULT_LIMIT,
@@ -19,6 +20,7 @@ import {
 	legalStatusPage,
 	legalStatusPayload,
 	summaryLegalStatus,
+	withCitedReferencesPage,
 } from './answer-size.js';
 import { officeTools } from './office-tools.js';
 
@@ -333,6 +335,63 @@ function documents(count: number): ODPDocumentsResponse {
 	};
 }
 
+describe('cited references (get_bibliography, get_patent_summary, compare_patents)', () => {
+	/** A bibliography with `count` cited references; every 10th is examiner-cited, as on EP2784162B1 (588 references, 88 KB). */
+	function biblio(count: number) {
+		const citedReferences: CitedReference[] = Array.from({ length: count }, (_, i) => ({
+			docId: `US2012${String(61_736_527 + i)}`,
+			kind: 'P',
+			date: '20121212',
+			citedBy: i % 10 === 0 ? 'examiner' : 'applicant',
+			...(i % 10 === 0 ? { category: 'X', relevantClaims: '1-15' } : {}),
+		}));
+		return { docId: 'EP2784162B1', title: 'CRISPR', citedReferences };
+	}
+
+	it('the default answer holds a page that a chat can read, with the totals and a hint for the rest', () => {
+		const whole = biblio(588);
+		expect(bytes(whole)).toBeGreaterThan(40_000);
+		const answer = withCitedReferencesPage(whole) as Record<string, unknown> & { citedReferences: CitedReference[] };
+		expect(bytes(answer)).toBeLessThan(CHAT_BUDGET / 5);
+		expect(answer.citedReferences).toHaveLength(CITED_REFERENCES_DEFAULT_LIMIT);
+		expect(answer).toMatchObject({
+			citedReferencesTotal: 588,
+			citedReferencesReturned: CITED_REFERENCES_DEFAULT_LIMIT,
+			citedReferencesOffset: 0,
+			citedReferencesByCitedBy: { applicant: 529, examiner: 59 },
+		});
+		// The hint names the new input and a way that a client with an old tool list has.
+		expect(answer.citedReferencesHint).toContain('cited_offset=25');
+		expect(answer.citedReferencesHint).toContain('patstat_patent');
+		// The cached entry is not changed.
+		expect(whole.citedReferences).toHaveLength(588);
+	});
+
+	it('pages with offset and limit; the last page has no hint', () => {
+		const answer = withCitedReferencesPage(biblio(30), { offset: 25, limit: 25 }) as Record<string, unknown> & {
+			citedReferences: CitedReference[];
+		};
+		expect(answer.citedReferences.map((r) => r.docId)[0]).toBe(biblio(30).citedReferences[25].docId);
+		expect(answer).toMatchObject({ citedReferencesReturned: 5, citedReferencesOffset: 25 });
+		expect(answer.citedReferencesHint).toBeUndefined();
+	});
+
+	it('cited_by keeps the references of one party and counts them', () => {
+		const answer = withCitedReferencesPage(biblio(588), { citedBy: 'examiner', limit: 100 }) as Record<string, unknown> & {
+			citedReferences: CitedReference[];
+		};
+		expect(answer.citedReferences.every((r) => r.citedBy === 'examiner')).toBe(true);
+		expect(answer).toMatchObject({ citedBy: 'examiner', citedReferencesMatched: 59, citedReferencesReturned: 59, citedReferencesTotal: 588 });
+	});
+
+	it('the full view and a bibliography without references are given back as they are', () => {
+		const whole = biblio(588);
+		expect(withCitedReferencesPage(whole, { view: 'full' })).toBe(whole);
+		const none = { docId: 'EP1', title: 'x' };
+		expect(withCitedReferencesPage(none)).toBe(none);
+	});
+});
+
 describe('documentsAnswer', () => {
 	const data = documents(688);
 	const base = { applicationNumber: '13842859', limit: DOCUMENTS_DEFAULT_LIMIT, offset: 0, includeDownloadOptions: false };
@@ -466,6 +525,15 @@ describe('the tool schemas', () => {
 		});
 		expect(parse('get_us_application', { application_number: '13842859' })).toMatchObject({ view: 'summary' });
 		expect(parse('get_us_grant', { patent_number: 'US10266850', view: 'full' })).toMatchObject({ view: 'full' });
+		expect(parse('get_bibliography', { patent_number: 'EP2784162B1' })).toMatchObject({
+			view: 'summary',
+			cited_limit: CITED_REFERENCES_DEFAULT_LIMIT,
+			cited_offset: 0,
+		});
+		expect(parse('get_bibliography', { patent_number: 'EP2784162B1', cited_by: 'examiner', view: 'full' })).toMatchObject({
+			cited_by: 'examiner',
+			view: 'full',
+		});
 	});
 
 	it('say in the description what the default answer leaves out', () => {
@@ -474,5 +542,7 @@ describe('the tool schemas', () => {
 		expect(byName.get('get_us_grant')!.description).toContain('view="full"');
 		expect(byName.get('get_legal_status')!.description).toContain('eventDate');
 		expect(byName.get('get_application_documents')!.description).toContain('include_download_options');
+		expect(byName.get('get_bibliography')!.description).toContain('cited_offset');
+		expect(byName.get('get_patent_summary')!.description).toContain('citedReferencesTotal');
 	});
 });

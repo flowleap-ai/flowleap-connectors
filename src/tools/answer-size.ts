@@ -1,7 +1,8 @@
 /*---------------------------------------------------------------------------------------------
- *  Bounded default answers for the four tools whose whole answer is too large
- *  to read in a chat (get_family, get_legal_status, get_application_documents,
- *  get_us_application / get_us_grant).
+ *  Bounded default answers for the tools whose whole answer is too large to
+ *  read in a chat (get_family, get_legal_status, get_application_documents,
+ *  get_us_application / get_us_grant, and the cited references of
+ *  get_bibliography and get_patent_summary).
  *
  *  Measured on the CRISPR family (EP2784162B1, US application 13/842,859),
  *  compact JSON: get_family 236 KB, get_application_documents 263 KB,
@@ -15,7 +16,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { deriveInForceSummary } from '../ops/in-force.js';
-import type { FamilyResponse, LegalEvent, LegalResponse } from '../ops/types.js';
+import type { CitedReference, FamilyResponse, LegalEvent, LegalResponse } from '../ops/types.js';
 import { DOSSIER_NOTE, dossierLink, dossierOffices, globalDossierLink } from '../dossier-links.js';
 import type { RepresentativeMember } from '../representative-publication.js';
 import type { ODPDocumentRecord, ODPDocumentsResponse } from '../uspto-odp/documents.js';
@@ -215,6 +216,71 @@ export function summaryLegalStatus(docId: string, data: LegalResponse, options: 
 			`The newest ${part.eventsReturned} of ${part.eventsTotal} legal events. For the other events, call get_legal_status ` +
 			`with patent_number "${docId}" and offset=${part.eventsReturned} (or a higher limit). ` +
 			(part.inForceSummary ? '`inForceSummary` is computed from all the events.' : 'The state lists are computed from all the events.'),
+	};
+}
+
+// ============================================================================
+// get_bibliography / get_patent_summary: cited references
+// ============================================================================
+
+/**
+ * The number of cited references in the default get_bibliography answer. A
+ * search report can cite hundreds of documents: EP2784162B1 has 588 cited
+ * references, 88 KB of the 92 KB bibliography (measured 2026-11-22).
+ */
+export const CITED_REFERENCES_DEFAULT_LIMIT = 25;
+/** The number of cited references in the bibliography part of get_patent_summary. */
+export const SUMMARY_CITED_REFERENCES = 10;
+
+export type CitedBy = 'examiner' | 'applicant';
+
+export interface CitedReferencesOptions {
+	/** `full`: every cited reference, no page and no hint (an in-process caller such as examiner_baseline). */
+	view?: 'summary' | 'full';
+	limit?: number;
+	offset?: number;
+	/** Only the references that this party cited. */
+	citedBy?: CitedBy;
+}
+
+/**
+ * A bibliography with one page of its cited references, the totals and the
+ * counts per citing party (`citedReferencesByCitedBy`, over every reference).
+ * A bibliography without cited references is given back as it is. The value
+ * given is not changed: the page is cut after the cache read, so the cached
+ * entry keeps every reference and no shape version changes.
+ *
+ * The hint names `cited_offset` and also `patstat_patent`, which every tool
+ * list has had (a client can hold a tool list from before `cited_offset`).
+ */
+export function withCitedReferencesPage<B extends { docId?: string; citedReferences?: CitedReference[] }>(
+	biblio: B,
+	options: CitedReferencesOptions = {},
+) {
+	const all = biblio.citedReferences;
+	if (!Array.isArray(all) || all.length === 0 || options.view === 'full') return biblio;
+	const matched = options.citedBy ? all.filter((r) => r.citedBy === options.citedBy) : all;
+	const offset = options.offset ?? 0;
+	const rows = page(matched, options.limit ?? CITED_REFERENCES_DEFAULT_LIMIT, offset);
+	const more = offset + rows.length < matched.length;
+	const number = biblio.docId ? ` "${biblio.docId}"` : '';
+	return {
+		...biblio,
+		citedReferences: rows,
+		citedReferencesTotal: all.length,
+		...(options.citedBy ? { citedBy: options.citedBy, citedReferencesMatched: matched.length } : {}),
+		citedReferencesReturned: rows.length,
+		citedReferencesOffset: offset,
+		citedReferencesByCitedBy: countBy(all, (r) => r.citedBy),
+		...(more
+			? {
+					citedReferencesHint:
+						`This answer holds ${rows.length} of ${matched.length} cited references. For the next page, call get_bibliography ` +
+						`with patent_number${number} and cited_offset=${offset + rows.length} (cited_limit up to ${ANSWER_MAX_LIMIT}; ` +
+						'cited_by="examiner" for the examiner-cited references only). If get_bibliography has no cited_offset input in ' +
+						'your tool list, patstat_patent gives every backward citation of the patent with its origin.',
+				}
+			: {}),
 	};
 }
 

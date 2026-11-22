@@ -40,6 +40,9 @@ import {
 	legalStatusPage,
 	summaryLegalStatus,
 	SUMMARY_LEGAL_EVENTS,
+	CITED_REFERENCES_DEFAULT_LIMIT,
+	SUMMARY_CITED_REFERENCES,
+	withCitedReferencesPage,
 } from './answer-size.js';
 import { DOSSIER_NOTE, dossierLink } from '../dossier-links.js';
 import type { ToolContext, ToolDefinition } from './definition.js';
@@ -371,7 +374,9 @@ const definitions: ToolDefinition[] = [
 	tool({
 		name: 'get_bibliography',
 		description:
-			'Bibliographic data (title, abstract, applicants, inventors, IPC/CPC, dates) for any publication number via EPO OPS (worldwide bibliographic office coverage).',
+			'Bibliographic data (title, abstract, applicants, inventors, IPC/CPC, dates) for any publication number via EPO OPS (worldwide bibliographic office coverage). ' +
+			`\`citedReferences\` holds the first ${CITED_REFERENCES_DEFAULT_LIMIT} cited references with \`citedReferencesTotal\`; ` +
+			'cited_offset, cited_limit and cited_by="examiner" give the others.',
 		input: patentNumberInput.extend({
 			include_designated_states: z
 				.boolean()
@@ -385,13 +390,42 @@ const definitions: ToolDefinition[] = [
 				.default(false)
 				.describe(
 					'Look up each cited non-patent reference (citedReferences[].npl) in OpenAlex and attach ' +
-						'`nplWork` (title, DOI, abstract preview) to it. Off by default: one OpenAlex read per reference.'
+						'`nplWork` (title, DOI, abstract preview) to it. Off by default: one OpenAlex read per reference ' +
+						'on the page of citedReferences that the answer holds.'
 				),
+			cited_limit: z
+				.number()
+				.int()
+				.min(1)
+				.max(ANSWER_MAX_LIMIT)
+				.default(CITED_REFERENCES_DEFAULT_LIMIT)
+				.describe(
+					`The number of cited references in the answer (default ${CITED_REFERENCES_DEFAULT_LIMIT}). ` +
+						'`citedReferencesTotal` gives the number that the document has.'
+				),
+			cited_offset: z.number().int().min(0).default(0).describe('The first cited reference of the page (0 = the first).'),
+			cited_by: z
+				.enum(['examiner', 'applicant'])
+				.optional()
+				.describe('Only the references that this party cited. "examiner" gives the search-report references (X/Y/A).'),
+			view: z
+				.enum(['summary', 'full'])
+				.default('summary')
+				.describe('`full`: every cited reference, without a page. Can be a very large answer.'),
 		}),
 		access: 'epoOps',
 		handler: async (input, ctx) => {
 			// The bibliography anchor (`PUB:bibliography`, no language) is the one a report cites the abstract under (S5 D0.2).
-			const read = withEvidenceAnchor(withDocumentReference(unwrapRead(await ctx.connectors.ops.getBiblio(input.patent_number))));
+			// The page of cited references is cut after the cache read (./answer-size.ts), before the NPL lookup.
+			const read = withCitedReferencesPage(
+				withEvidenceAnchor(withDocumentReference(unwrapRead(await ctx.connectors.ops.getBiblio(input.patent_number)))),
+				{
+					view: input.view,
+					limit: input.cited_limit,
+					offset: input.cited_offset,
+					citedBy: input.cited_by,
+				},
+			);
 			// The NPL lookup soft-fails per reference (lookup_failed), never failing the read.
 			const biblio = input.resolve_npl ? await ctx.connectors.openalex.withResolvedNpl(read) : read;
 			if (!input.include_designated_states) return biblio;
@@ -821,7 +855,8 @@ const definitions: ToolDefinition[] = [
 			'Compound snapshot for a publication number: bibliography, legal status, family and estimated term in one call. ' +
 			`\`legalStatus\` is compact: the designated states, for an EP publication \`inForceSummary\` (the status per state, ` +
 			`derived from all the INPADOC legal events; not proof that a right is in force) and the newest ${SUMMARY_LEGAL_EVENTS} events ` +
-			'with `eventsTotal`. For the other events, call get_legal_status.',
+			'with `eventsTotal`. For the other events, call get_legal_status. `bibliography.citedReferences` holds the first ' +
+			`${SUMMARY_CITED_REFERENCES} cited references with \`citedReferencesTotal\`; get_bibliography gives the others.`,
 		input: patentNumberInput,
 		access: 'epoOps',
 		handler: async (input, ctx) => {
@@ -851,7 +886,7 @@ const definitions: ToolDefinition[] = [
 			const biblioData = biblio.value as BiblioLike;
 			return {
 				patentNumber: doc,
-				bibliography: withDocumentReference(biblio.value),
+				bibliography: withCitedReferencesPage(withDocumentReference(biblio.value), { limit: SUMMARY_CITED_REFERENCES }),
 				documentReference: patentDocumentReference(biblio.value.docId),
 				legalStatus: settle('legalStatus', legal),
 				family: settle('family', family),
@@ -873,7 +908,10 @@ const definitions: ToolDefinition[] = [
 			const results = await Promise.all(
 				input.patent_numbers.map(async (doc) => {
 					try {
-						const biblio = unwrapRead(await ctx.connectors.ops.getBiblio(doc)) as BiblioLike;
+						// Ten documents with every cited reference can be megabytes: each holds the first few (./answer-size.ts).
+						const biblio = withCitedReferencesPage(unwrapRead(await ctx.connectors.ops.getBiblio(doc)), {
+							limit: SUMMARY_CITED_REFERENCES,
+						}) as BiblioLike;
 						return { patentNumber: doc, ...biblio, error: undefined };
 					} catch (error) {
 						return {
