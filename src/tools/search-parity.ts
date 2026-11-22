@@ -153,7 +153,14 @@ export const searchPatentsIndexInput = searchPatentsInput
 			.describe(
 				'CQL (epo_ops), Lucene (uspto), or plain words (index: web-search syntax — "quoted phrase", OR, -exclusion; "*" for filters only)'
 			),
-		provider: z.enum(['epo_ops', 'uspto', 'index']).default('epo_ops'),
+		provider: z
+			.enum(['epo_ops', 'uspto', 'index'])
+			.default('epo_ops')
+			.describe(
+				'Start discovery with "index" (plain words, every office, no key, no office quota); the default is "epo_ops", so send "index" by name. ' +
+					'"epo_ops" (CQL): publications newer than the index `asOf`, field precision, an exact applicant or family check. ' +
+					'"uspto" (Lucene): US application records.'
+			),
 		range: z
 			.string()
 			.regex(/^\d+-\d+$/)
@@ -189,13 +196,20 @@ export const SEARCH_PATENTS_DESCRIPTION =
 	'sort (e.g. "applicationMetaData.filingDate desc"), fields and facets, plus enrich=["abstract","claims","family","legal","ipc"] to attach EPO-sourced data ' +
 	'under each granted record\'s epoEnrichment block.';
 
-/** The description of a host with a publication index: the index first, then the base description. */
+/**
+ * The description of a host with a publication index: where to start (the
+ * index), when to use epo_ops, then the base description. An MCP client shows
+ * the model this text and the input schema only, so the routing rule is here
+ * and not only in the docs.
+ */
 export const SEARCH_PATENTS_INDEX_DESCRIPTION =
-	'Search patents. provider=index searches FlowLeap\'s publication index (every publication of every office, English title and abstract, ' +
-	'one quarterly edition; no office quota, no key): plain words with "phrases", OR and -exclusions, plus the filters cpc (subclass, ' +
+	'Search patents. Start discovery with provider=index (send it by name: the default is epo_ops): FlowLeap\'s publication index, ' +
+	'every publication of every office with its English title and abstract, one quarterly edition; no office quota, no key. Write ' +
+	'plain words with "phrases", OR and -exclusions, plus the filters cpc (subclass, ' +
 	'main group or symbol), applicant, inventor, office, kind, from/to (publication date) and sort=relevance|date; results carry `total`, ' +
-	'`source: "publication_index"`, `asOf` (the edition date) and the CC BY attribution. Publications newer than `asOf` ' +
-	'are not in it: add an epo_ops search for those. ' +
+	'`source: "publication_index"`, `asOf` (the edition date) and the CC BY attribution. Use provider=epo_ops for publications newer ' +
+	'than `asOf`, for CQL field precision and for an exact applicant or family check. A landscape starts with an index search and ' +
+	'patstat_technology, before patstat_query SQL. ' +
 	SEARCH_PATENTS_DESCRIPTION.replace(/^Search patents\. /, '');
 
 // ============================================================================
