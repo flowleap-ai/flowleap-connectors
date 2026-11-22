@@ -22,6 +22,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { z } from 'zod';
+import { lenientBoolean, lenientNumber } from './lenient-input.js';
 import { getCacheKey } from '../cache-key.js';
 import { cachedProviderRead } from '../cached-provider-read.js';
 import { ErrorCodes } from '../contract/error-codes.js';
@@ -38,6 +39,7 @@ import {
 	documentsAnswer,
 	familyAnswer,
 	legalStatusPage,
+	summaryFamily,
 	summaryLegalStatus,
 	SUMMARY_LEGAL_EVENTS,
 	CITED_REFERENCES_DEFAULT_LIMIT,
@@ -378,22 +380,22 @@ const definitions: ToolDefinition[] = [
 			`\`citedReferences\` holds the first ${CITED_REFERENCES_DEFAULT_LIMIT} cited references with \`citedReferencesTotal\`; ` +
 			'cited_offset, cited_limit and cited_by="examiner" give the others.',
 		input: patentNumberInput.extend({
-			include_designated_states: z
+			include_designated_states: lenientBoolean(z
 				.boolean()
 				.default(false)
 				.describe(
 					'Also return the EP designated/extension states. Off by default because they are not in ' +
 						'the bibliography document: answering costs a second OPS read (INPADOC legal).'
-				),
-			resolve_npl: z
+				)),
+			resolve_npl: lenientBoolean(z
 				.boolean()
 				.default(false)
 				.describe(
 					'Look up each cited non-patent reference (citedReferences[].npl) in OpenAlex and attach ' +
 						'`nplWork` (title, DOI, abstract preview) to it. Off by default: one OpenAlex read per reference ' +
 						'on the page of citedReferences that the answer holds.'
-				),
-			cited_limit: z
+				)),
+			cited_limit: lenientNumber(z
 				.number()
 				.int()
 				.min(1)
@@ -402,8 +404,8 @@ const definitions: ToolDefinition[] = [
 				.describe(
 					`The number of cited references in the answer (default ${CITED_REFERENCES_DEFAULT_LIMIT}). ` +
 						'`citedReferencesTotal` gives the number that the document has.'
-				),
-			cited_offset: z.number().int().min(0).default(0).describe('The first cited reference of the page (0 = the first).'),
+				)),
+			cited_offset: lenientNumber(z.number().int().min(0).default(0).describe('The first cited reference of the page (0 = the first).')),
 			cited_by: z
 				.enum(['examiner', 'applicant'])
 				.optional()
@@ -424,6 +426,7 @@ const definitions: ToolDefinition[] = [
 					limit: input.cited_limit,
 					offset: input.cited_offset,
 					citedBy: input.cited_by,
+					publication: input.patent_number,
 				},
 			);
 			// The NPL lookup soft-fails per reference (lookup_failed), never failing the read.
@@ -561,14 +564,14 @@ const definitions: ToolDefinition[] = [
 			'`statesWithoutEvents` lists the states that the events say nothing about. It is ' +
 			'derived from all the INPADOC events, can be incomplete or late, and is not proof that a right is in force.',
 		input: patentNumberInput.extend({
-			limit: z
+			limit: lenientNumber(z
 				.number()
 				.int()
 				.min(1)
 				.max(ANSWER_MAX_LIMIT)
 				.default(LEGAL_STATUS_DEFAULT_LIMIT)
-				.describe(`Events per answer (default ${LEGAL_STATUS_DEFAULT_LIMIT}, max ${ANSWER_MAX_LIMIT}). eventsTotal gives the number of all events.`),
-			offset: z.number().int().min(0).default(0).describe('Events to skip, for the next page.'),
+				.describe(`Events per answer (default ${LEGAL_STATUS_DEFAULT_LIMIT}, max ${ANSWER_MAX_LIMIT}). eventsTotal gives the number of all events.`)),
+			offset: lenientNumber(z.number().int().min(0).default(0).describe('Events to skip, for the next page.')),
 		}),
 		access: 'epoOps',
 		handler: async (input, ctx) =>
@@ -773,18 +776,18 @@ const definitions: ToolDefinition[] = [
 				.optional()
 				.describe('Filter by USPTO document code, e.g. CTNF, CTFR, NOA, CLM, REM'),
 			direction: z.enum(['INCOMING', 'OUTGOING']).optional(),
-			limit: z
+			limit: lenientNumber(z
 				.number()
 				.int()
 				.min(1)
 				.max(ANSWER_MAX_LIMIT)
 				.default(DOCUMENTS_DEFAULT_LIMIT)
-				.describe(`Documents per answer (default ${DOCUMENTS_DEFAULT_LIMIT}, max ${ANSWER_MAX_LIMIT}). \`matched\` gives the number that pass the filters.`),
-			offset: z.number().int().min(0).default(0).describe('Documents to skip, for the next page.'),
-			include_download_options: z
+				.describe(`Documents per answer (default ${DOCUMENTS_DEFAULT_LIMIT}, max ${ANSWER_MAX_LIMIT}). \`matched\` gives the number that pass the filters.`)),
+			offset: lenientNumber(z.number().int().min(0).default(0).describe('Documents to skip, for the next page.')),
+			include_download_options: lenientBoolean(z
 				.boolean()
 				.default(false)
-				.describe('true: each document also carries downloadOptionBag (the USPTO download URLs per format). About twice the bytes.'),
+				.describe('true: each document also carries downloadOptionBag (the USPTO download URLs per format). About twice the bytes.')),
 		}),
 		access: 'usptoOdp',
 		handler: async (input, ctx) => {
@@ -866,7 +869,8 @@ const definitions: ToolDefinition[] = [
 				(async () => unwrapRead(await ops.getBiblio(doc)))(),
 				(async () => summaryLegalStatus(doc, unwrapRead(await ops.getLegalStatus(doc))))(),
 				// Same simple-family trap as get_patent_family, same coverage note (#450).
-				(async () => withExtendedFamilyCoverage(ctx, unwrapRead(await ops.getEquivalentsFamily(doc)), doc))(),
+				// The members and the rows are cut after the reads (./answer-size.ts); get_family gives all of them.
+				(async () => summaryFamily(await withExtendedFamilyCoverage(ctx, unwrapRead(await ops.getEquivalentsFamily(doc)), doc), doc))(),
 			]);
 			const errors: Record<string, string> = {};
 			const errorCodes: Record<string, string> = {};
@@ -886,7 +890,10 @@ const definitions: ToolDefinition[] = [
 			const biblioData = biblio.value as BiblioLike;
 			return {
 				patentNumber: doc,
-				bibliography: withCitedReferencesPage(withDocumentReference(biblio.value), { limit: SUMMARY_CITED_REFERENCES }),
+				bibliography: withCitedReferencesPage(withDocumentReference(biblio.value), {
+					limit: SUMMARY_CITED_REFERENCES,
+					publication: doc,
+				}),
 				documentReference: patentDocumentReference(biblio.value.docId),
 				legalStatus: settle('legalStatus', legal),
 				family: settle('family', family),
@@ -911,6 +918,7 @@ const definitions: ToolDefinition[] = [
 						// Ten documents with every cited reference can be megabytes: each holds the first few (./answer-size.ts).
 						const biblio = withCitedReferencesPage(unwrapRead(await ctx.connectors.ops.getBiblio(doc)), {
 							limit: SUMMARY_CITED_REFERENCES,
+							publication: doc,
 						}) as BiblioLike;
 						return { patentNumber: doc, ...biblio, error: undefined };
 					} catch (error) {
@@ -1029,8 +1037,8 @@ const definitions: ToolDefinition[] = [
 			'US applications filed under a USPTO customer number (equivalent to ODP query applicationMetaData.customerNumber:<n>).',
 		input: z.object({
 			customer_number: z.union([z.string().regex(/^\d+$/), z.number().int()]),
-			limit: z.number().int().min(1).max(100).default(25),
-			offset: z.number().int().min(0).default(0),
+			limit: lenientNumber(z.number().int().min(1).max(100).default(25)),
+			offset: lenientNumber(z.number().int().min(0).default(0)),
 		}),
 		access: 'usptoOdp',
 		handler: async (input, ctx) => {
@@ -1105,14 +1113,14 @@ const definitions: ToolDefinition[] = [
 				.regex(/^[A-Za-z]{2}$/)
 				.optional()
 				.describe('Two-letter office code, e.g. US, EP, JP, WO: only the members (and, in the full view, the rows) of that office.'),
-			limit: z
+			limit: lenientNumber(z
 				.number()
 				.int()
 				.min(1)
 				.max(ANSWER_MAX_LIMIT)
 				.default(FAMILY_DEFAULT_LIMIT)
-				.describe(`Members per answer in the summary view (default ${FAMILY_DEFAULT_LIMIT}, max ${ANSWER_MAX_LIMIT}). representativesTotal gives the number of all members.`),
-			offset: z.number().int().min(0).default(0).describe('Members to skip in the summary view, for the next page.'),
+				.describe(`Members per answer in the summary view (default ${FAMILY_DEFAULT_LIMIT}, max ${ANSWER_MAX_LIMIT}). representativesTotal gives the number of all members.`)),
+			offset: lenientNumber(z.number().int().min(0).default(0).describe('Members to skip in the summary view, for the next page.')),
 		}),
 		access: 'epoOps',
 		// The page is cut from the cached whole family (./answer-size.ts), so every

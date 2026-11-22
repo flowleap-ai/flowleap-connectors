@@ -17,6 +17,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { z } from 'zod';
+import { lenientBoolean } from '../tools/lenient-input.js';
 
 export const ocrInputSchema = z
 	.object({
@@ -29,12 +30,12 @@ export const ocrInputSchema = z
 			.string()
 			.optional()
 			.describe('File name incl. extension; required when file is provided'),
-		include_images: z
+		include_images: lenientBoolean(z
 			.boolean()
 			.optional()
 			.describe(
 				'Include extracted images as base64 in the response (default false — text only; imageCount always reports how many exist)'
-			),
+			)),
 	})
 	.refine((v) => Boolean(v.file || v.url), {
 		message: 'Either "file" (base64) or "url" is required',

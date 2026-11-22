@@ -30,6 +30,7 @@
 
 import { LiveDataBudgetExhaustedError } from '../errors.js';
 import { z } from 'zod';
+import { lenientBoolean, lenientNumber } from './lenient-input.js';
 import { recordCacheRead } from '../cache-visibility.js';
 import { ErrorCodes } from '../contract/error-codes.js';
 import { COMPACT_MAX_EDGE_PX } from '../ops/rasterize.js';
@@ -55,14 +56,14 @@ export const FIGURE_BUDGET_CHARS = 60_000;
  * Spread into the tool schema via patentNumberInput.extend(...).
  */
 export const figureImageParams = {
-	include_images: z
+	include_images: lenientBoolean(z
 		.boolean()
 		.default(false)
 		.describe(
 			'Set true to fetch base64-encoded page images into figures[]. Default false returns the figure metadata only (formats, page counts), exactly as before.'
-		),
+		)),
 	pages: z
-		.array(z.number().int().min(1))
+		.array(lenientNumber(z.number().int().min(1)))
 		.min(1)
 		.optional()
 		.describe(

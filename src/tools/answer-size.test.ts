@@ -5,7 +5,8 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { describe, expect, it } from 'vitest';
-import type { CitedReference, FamilyResponse, LegalResponse } from '../ops/types.js';
+import type { CitedReference, EquivalentsFamilyData, FamilyMember, FamilyResponse, LegalResponse } from '../ops/types.js';
+import { REPRESENTATIVE_PUBLICATION_RULE, type FamilyRepresentatives } from '../representative-publication.js';
 import type { ODPDocumentsResponse } from '../uspto-odp/documents.js';
 import type { ODPSearchResponse } from '../uspto-odp/patent-search.js';
 import {
@@ -16,12 +17,16 @@ import {
 	documentsAnswer,
 	familyAnswer,
 	fileWrapperAnswer,
+	SUMMARY_FAMILY_MEMBERS,
+	SUMMARY_FAMILY_PUBLICATIONS,
 	SUMMARY_LEGAL_EVENTS,
 	legalStatusPage,
 	legalStatusPayload,
+	summaryFamily,
 	summaryLegalStatus,
 	withCitedReferencesPage,
 } from './answer-size.js';
+import { attachCoverage, attachRepresentatives } from './family-coverage.js';
 import { officeTools } from './office-tools.js';
 
 /** The size of an answer as an MCP client receives it: compact JSON. */
@@ -389,6 +394,168 @@ describe('cited references (get_bibliography, get_patent_summary, compare_patent
 		expect(withCitedReferencesPage(whole, { view: 'full' })).toBe(whole);
 		const none = { docId: 'EP1', title: 'x' };
 		expect(withCitedReferencesPage(none)).toBe(none);
+	});
+});
+
+describe('the examiner-references hint of a granted patent (get_bibliography, get_patent_summary, compare_patents)', () => {
+	const applicantOnly = (count: number): CitedReference[] =>
+		Array.from({ length: count }, (_, i) => ({ docId: `US${7_000_000 + i}`, kind: 'B2', citedBy: 'applicant' as const }));
+	const hintOf = (answer: unknown) => (answer as { examinerReferencesHint?: string }).examinerReferencesHint;
+
+	it('EP2549918B1: cited_by="examiner" matched 0, so the hint points to the A or WO publication', () => {
+		const answer = withCitedReferencesPage(
+			{ docId: 'EP2549918', citedReferences: applicantOnly(12) },
+			{ citedBy: 'examiner', publication: 'EP2549918B1' },
+		);
+		expect(answer).toMatchObject({ citedReferencesMatched: 0, citedReferencesReturned: 0, citedReferencesTotal: 12 });
+		const hint = hintOf(answer);
+		expect(hint).toContain('EP2549918B1');
+		expect(hint).toContain('search report');
+		expect(hint).toContain('A publication');
+		expect(hint).toContain('WO publication');
+		// The way that the hint gives uses only patent_number, which every tool list has.
+		expect(hint).toContain('get_bibliography with the patent_number');
+		expect(hint).toContain('get_patent_summary or get_family');
+		expect(hint).not.toMatch(/cited_|view=/);
+		expect(bytes(hint)).toBeLessThan(600);
+	});
+
+	it('EP2784162B1: 588 references, all applicant-cited, with no cited_by filter', () => {
+		const answer = withCitedReferencesPage({ docId: 'EP2784162B1', citedReferences: applicantOnly(588) });
+		expect(answer).toMatchObject({ citedReferencesByCitedBy: { applicant: 588 } });
+		expect(hintOf(answer)).toContain('EP2784162B1');
+		// The page hint stays: the two hints answer different questions.
+		expect((answer as { citedReferencesHint?: string }).citedReferencesHint).toContain('cited_offset=25');
+	});
+
+	it('EP3641636B1: no citedReferences at all, and an empty list', () => {
+		const none = { docId: 'EP3641636', title: 'x' };
+		const answer = withCitedReferencesPage(none, { publication: 'EP3641636B1' });
+		expect(answer).toEqual({ ...none, examinerReferencesHint: expect.stringContaining('EP3641636B1') });
+		expect(none).not.toHaveProperty('examinerReferencesHint');
+		expect(hintOf(withCitedReferencesPage({ docId: 'EP3641636B1', citedReferences: [] }))).toContain('EP3641636B1');
+	});
+
+	it('reads the kind from the requested number first, then from docId, in each number format', () => {
+		for (const publication of ['EP2549918B1', 'EP.2549918.B1', 'EP 2549918 B2', 'ep2549918b1', 'DE102010001234C5']) {
+			expect(hintOf(withCitedReferencesPage({ docId: 'EP2549918' }, { publication })), publication).toBeDefined();
+		}
+		expect(hintOf(withCitedReferencesPage({ docId: 'EP2549918.B1' }))).toBeDefined();
+	});
+
+	it('no hint for an A or WO publication, a number without a kind, a US grant, or when the examiner cited', () => {
+		for (const publication of ['EP2549918A1', 'WO2011116344A2', 'EP2549918', 'US7722129B2', 'not a number']) {
+			const none = { docId: 'x' };
+			expect(withCitedReferencesPage(none, { publication }), publication).toBe(none);
+			expect(hintOf(withCitedReferencesPage({ citedReferences: applicantOnly(3) }, { publication })), publication).toBeUndefined();
+		}
+		const examiner: CitedReference[] = [...applicantOnly(3), { docId: 'WO2008001', citedBy: 'examiner', category: 'X' }];
+		expect(hintOf(withCitedReferencesPage({ docId: 'EP2549918B1', citedReferences: examiner }))).toBeUndefined();
+		// The filter does not change the fact: the examiner cited one reference.
+		expect(hintOf(withCitedReferencesPage({ docId: 'EP2549918B1', citedReferences: examiner }, { citedBy: 'applicant' }))).toBeUndefined();
+	});
+
+	it('the full view is given back as it is (examiner_baseline reads it)', () => {
+		const whole = { docId: 'EP2549918B1', citedReferences: applicantOnly(3) };
+		expect(withCitedReferencesPage(whole, { view: 'full', publication: 'EP2549918B1' })).toBe(whole);
+	});
+});
+
+describe('the family part of get_patent_summary', () => {
+	/**
+	 * The family part before the cut, built by the functions that build it in
+	 * the tool: a simple family of `applications` members (the first 18 have an
+	 * A1 and a B1, as on EP3928688: 60 members, 78 rows) in an extended family
+	 * that has 30 more members.
+	 */
+	function summaryFamilyPart(applications: number) {
+		const offices = ['US', 'EP', 'JP', 'CN', 'KR', 'AU'];
+		const app = (i: number, kinds: string[]) => ({ office: offices[i % offices.length], number: String(3_000_000 + i), kinds });
+		const own = Array.from({ length: applications }, (_, i) => app(i, i < 18 ? ['A1', 'B1'] : ['A1']));
+		const others = Array.from({ length: 30 }, (_, i) => app(1000 + i, ['A1', 'B1']));
+		const simple: EquivalentsFamilyData = {
+			docId: 'EP3928688',
+			familyMembers: own.flatMap((a) => a.kinds.map((kind) => ({ docId: `${a.office}${a.number}.${kind}`, country: a.office, docNumber: a.number, kind }))),
+			totalCount: own.reduce((n, a) => n + a.kinds.length, 0),
+		};
+		const all = [...own, ...others];
+		const extendedRows = all.flatMap((a) =>
+			a.kinds.map((kind) => ({
+				country: a.office,
+				number: a.number,
+				kind,
+				date: '20200101',
+				refType: 'publication',
+				publication: `${a.office}${a.number}${kind}`,
+				docdbApplication: null,
+			}))
+		) as unknown as FamilyMember[];
+		const representatives: FamilyRepresentatives = {
+			rule: REPRESENTATIVE_PUBLICATION_RULE,
+			members: all.map((a) => ({
+				application: `${a.office}${a.number} (A)`,
+				representativePublication: `${a.office}${a.number}${a.kinds.at(-1)}`,
+				isGrant: a.kinds.includes('B1'),
+				publications: a.kinds.map((kind) => `${a.office}${a.number}${kind}`),
+			})),
+			note: 'One entry per family member.',
+		};
+		return attachRepresentatives(attachCoverage(simple, extendedRows), representatives);
+	}
+
+	it('before: the family part of a large family is too large for a summary', () => {
+		const whole = summaryFamilyPart(60);
+		expect(whole.familyMembers).toHaveLength(78);
+		expect(whole.representatives?.members).toHaveLength(60);
+		expect(bytes(whole)).toBeGreaterThan(15_000);
+	});
+
+	it('is compact: the first members and rows, the true totals, the coverage block whole', () => {
+		const whole = summaryFamilyPart(60);
+		const part = summaryFamily(whole, 'EP3928688B1');
+		expect(bytes(part)).toBeLessThan(8_000);
+		expect(part.familyMembers).toEqual(whole.familyMembers.slice(0, SUMMARY_FAMILY_PUBLICATIONS));
+		expect(part.representatives?.members).toEqual(whole.representatives?.members.slice(0, SUMMARY_FAMILY_MEMBERS));
+		expect(part).toMatchObject({
+			docId: 'EP3928688',
+			totalCount: 78,
+			familyMembersTotal: 78,
+			familyMembersReturned: SUMMARY_FAMILY_PUBLICATIONS,
+			representativesTotal: 60,
+			representativesReturned: SUMMARY_FAMILY_MEMBERS,
+		});
+		// The coverage block and the notes are those of the whole family.
+		expect(whole.extendedFamily).toBeDefined();
+		expect(part.extendedFamily).toBe(whole.extendedFamily);
+		expect(part.representatives?.note).toBe(whole.representatives?.note);
+		expect(part.representatives?.rule).toBe(REPRESENTATIVE_PUBLICATION_RULE);
+		// The value given is not changed.
+		expect(whole.familyMembers).toHaveLength(78);
+		expect(whole.representatives?.members).toHaveLength(60);
+	});
+
+	it('the hint names get_family with patent_number only: a way that every published schema has', () => {
+		const part = summaryFamily(summaryFamilyPart(60), 'EP3928688B1') as { hint?: string };
+		expect(part.hint).toContain('The first 10 of 78 publications and the first 20 of 60 members');
+		expect(part.hint).toContain('get_family with patent_number "EP3928688B1"');
+		expect(part.hint).toContain('get_patent_family');
+		expect(part.hint).not.toMatch(/limit=|offset=|view=|country=/);
+	});
+
+	it('a small family is whole and has no hint', () => {
+		const whole = summaryFamilyPart(5);
+		const part = summaryFamily(whole, 'EP3928688B1');
+		expect(part).toMatchObject({ ...whole, familyMembersTotal: 10, familyMembersReturned: 10, representativesTotal: 5, representativesReturned: 5 });
+		expect(part).not.toHaveProperty('hint');
+	});
+
+	it('a family without the representatives block (the extended read failed) is cut on its rows only', () => {
+		const rows = Array.from({ length: 48 }, (_, i) => ({ docId: `EP${3_000_000 + i}.A1`, country: 'EP', docNumber: String(3_000_000 + i), kind: 'A1' }));
+		const part = summaryFamily({ docId: 'EP3766408', familyMembers: rows, totalCount: 48 }, 'EP3766408B1') as Record<string, unknown> & { hint?: string };
+		expect(part).toMatchObject({ familyMembersTotal: 48, familyMembersReturned: SUMMARY_FAMILY_PUBLICATIONS, totalCount: 48 });
+		expect(part).not.toHaveProperty('representatives');
+		expect(part).not.toHaveProperty('representativesTotal');
+		expect(part.hint).toContain('The first 10 of 48 publications of the simple family');
 	});
 });
 

@@ -51,6 +51,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { z } from 'zod';
+import { lenientNumber } from './lenient-input.js';
 import { getCacheKey } from '../cache-key.js';
 import { recordCacheRead } from '../cache-visibility.js';
 import { ErrorCodes } from '../contract/error-codes.js';
@@ -1421,7 +1422,7 @@ export function examinerBaselineTool(run: ToolRunner): ToolDefinition {
 			publication: flexibleId(2).describe(
 				'Publication number of a family member with its kind, e.g. EP2110298B1 or US7722129B2. The whole INPADOC family is walked.'
 			),
-			limit: z
+			limit: lenientNumber(z
 				.number()
 				.int()
 				.min(1)
@@ -1430,8 +1431,8 @@ export function examinerBaselineTool(run: ToolRunner): ToolDefinition {
 				.describe(
 					`Matrix rows to return, examiner-cited first (default ${EXAMINER_BASELINE_DEFAULT_LIMIT}, max ${EXAMINER_BASELINE_MAX_LIMIT}). ` +
 						'`documentsTotal` gives the size of the whole matrix; ask again with a higher limit only when the rest is needed.'
-				),
-			members_limit: z
+				)),
+			members_limit: lenientNumber(z
 				.number()
 				.int()
 				.min(1)
@@ -1440,8 +1441,8 @@ export function examinerBaselineTool(run: ToolRunner): ToolDefinition {
 				.describe(
 					`Entries of \`membersWalked[]\` to return, the requested member first (default ${EXAMINER_BASELINE_DEFAULT_MEMBERS_LIMIT}, max ${EXAMINER_BASELINE_MAX_LIMIT}). ` +
 						'`membersWalkedTotal` gives the number of members read.'
-				),
-			gaps_limit: z
+				)),
+			gaps_limit: lenientNumber(z
 				.number()
 				.int()
 				.min(1)
@@ -1450,7 +1451,7 @@ export function examinerBaselineTool(run: ToolRunner): ToolDefinition {
 				.describe(
 					`Rows of \`gaps[]\` to return (default ${EXAMINER_BASELINE_DEFAULT_GAPS_LIMIT}, max ${EXAMINER_BASELINE_MAX_LIMIT}). ` +
 						'`gapsTotal` gives the number of gap rows and `gapSummary` counts all of them by reason, source and office.'
-				),
+				)),
 		}),
 		handler: async (input, ctx) => {
 			const publication = input.publication.trim();

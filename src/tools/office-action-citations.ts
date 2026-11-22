@@ -15,6 +15,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { z } from 'zod';
+import { lenientBoolean, lenientNumber } from './lenient-input.js';
 import { getCacheKey } from '../cache-key.js';
 import { cachedProviderRead } from '../cached-provider-read.js';
 import { ErrorCodes } from '../contract/error-codes.js';
@@ -85,10 +86,10 @@ export const searchOfficeActionCitationsTool: ToolDefinition = tool({
 		'For aggregate counts only, use get_citation_stats.',
 	input: z.object({
 		application_number: flexibleId(4),
-		size: z.number().int().min(1).max(1000).default(100),
-		offset: z.number().int().min(0).default(0),
+		size: lenientNumber(z.number().int().min(1).max(1000).default(100)),
+		offset: lenientNumber(z.number().int().min(0).default(0)),
 		category: CITATION_CATEGORY.optional(),
-		examiner_cited_only: z.boolean().default(false),
+		examiner_cited_only: lenientBoolean(z.boolean().default(false)),
 		date_range: z
 			.object({
 				from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
@@ -116,10 +117,10 @@ export const searchEnrichedCitationsTool: ToolDefinition = tool({
 		'Find USPTO office actions citing a given document (forward enriched citations), with category and examiner filters.',
 	input: z.object({
 		cited_document: flexibleId(4).describe('Cited patent/publication number'),
-		size: z.number().int().min(1).max(1000).default(100),
-		offset: z.number().int().min(0).default(0),
+		size: lenientNumber(z.number().int().min(1).max(1000).default(100)),
+		offset: lenientNumber(z.number().int().min(0).default(0)),
 		category: CITATION_CATEGORY.optional(),
-		examiner_cited_only: z.boolean().default(false),
+		examiner_cited_only: lenientBoolean(z.boolean().default(false)),
 	}),
 	access: 'usptoOdp',
 	handler: async (input, ctx) => {

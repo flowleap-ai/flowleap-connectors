@@ -42,6 +42,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { z } from 'zod';
+import { lenientBoolean, lenientNumber } from './lenient-input.js';
 import { recordCacheRead } from '../cache-visibility.js';
 import type { ProviderReadResult } from '../cached-provider-read.js';
 import { nameAnyHint } from '../ops/name-any-hint.js';
@@ -95,13 +96,13 @@ export const searchPatentsInput = z.object({
 		.regex(/^\d+-\d+$/)
 		.default('1-25')
 		.describe('epo_ops only: result range "start-end", max 100 per page'),
-	details: z
+	details: lenientBoolean(z
 		.boolean()
 		.default(true)
 		.describe(
 			'epo_ops only: hydrate each result with title, abstract, applicants and publication date ' +
 				'via per-document bibliography (default). Set false for bare document references only.'
-		),
+		)),
 	countries: z
 		.array(z.string().length(2))
 		.optional()
@@ -110,8 +111,8 @@ export const searchPatentsInput = z.object({
 				'the CQL as `pn any "EP WO"`, so `total` counts the filtered match set; the CQL ' +
 				'actually sent comes back as `effectiveQuery`.'
 		),
-	limit: z.number().int().min(1).max(100).default(25).describe('uspto only'),
-	offset: z.number().int().min(0).default(0).describe('uspto only'),
+	limit: lenientNumber(z.number().int().min(1).max(100).default(25).describe('uspto only')),
+	offset: lenientNumber(z.number().int().min(0).default(0).describe('uspto only')),
 	range_filters: z
 		.string()
 		.superRefine(refineWith(parseRangeFilter))

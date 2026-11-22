@@ -15,6 +15,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { z } from 'zod';
+import { lenientBoolean, lenientNumber } from './lenient-input.js';
 import { KEY_REJECTED_REASON } from '../academic-search/reasons.js';
 import { recordCacheRead } from '../cache-visibility.js';
 import { throwProviderReadError, type ProviderReadResult } from '../cached-provider-read.js';
@@ -49,10 +50,10 @@ function unwrapLiteratureRead<T>(result: ProviderReadResult<T>): T {
 }
 
 const yearRange = {
-	from_year: z.number().int().min(1000).max(9999).optional()
-		.describe('Only papers published in or after this year'),
-	to_year: z.number().int().min(1000).max(9999).optional()
-		.describe('Only papers published in or before this year'),
+	from_year: lenientNumber(z.number().int().min(1000).max(9999).optional()
+		.describe('Only papers published in or after this year')),
+	to_year: lenientNumber(z.number().int().min(1000).max(9999).optional()
+		.describe('Only papers published in or before this year')),
 };
 
 export const literatureTools: ToolDefinition[] = [
@@ -78,7 +79,7 @@ export const literatureTools: ToolDefinition[] = [
 				.min(1)
 				.default(['semantic-scholar', 'arxiv'])
 				.describe('Academic sources to search (default: both)'),
-			max_results: z.number().int().min(1).max(100).default(10),
+			max_results: lenientNumber(z.number().int().min(1).max(100).default(10)),
 			filter: z.object(yearRange).optional(),
 		}),
 		access: 'semanticScholar',
@@ -108,12 +109,12 @@ export const literatureTools: ToolDefinition[] = [
 			'For Semantic Scholar/arXiv searches use search_academic.',
 		input: z.object({
 			query: z.string().min(1).describe('Search query for scholarly works'),
-			limit: z.number().int().min(1).max(50).default(25).describe('Results per page (max 50)'),
-			page: z.number().int().min(1).default(1).describe('Page number for pagination'),
+			limit: lenientNumber(z.number().int().min(1).max(50).default(25).describe('Results per page (max 50)')),
+			page: lenientNumber(z.number().int().min(1).default(1).describe('Page number for pagination')),
 			filter: z
 				.object({
 					...yearRange,
-					open_access: z.boolean().optional().describe('Only return open-access papers'),
+					open_access: lenientBoolean(z.boolean().optional().describe('Only return open-access papers')),
 					type: z
 						.enum(NPL_PUBLICATION_TYPES)
 						.optional()

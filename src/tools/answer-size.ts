@@ -1,8 +1,9 @@
 /*---------------------------------------------------------------------------------------------
  *  Bounded default answers for the tools whose whole answer is too large to
  *  read in a chat (get_family, get_legal_status, get_application_documents,
- *  get_us_application / get_us_grant, and the cited references of
- *  get_bibliography and get_patent_summary).
+ *  get_us_application / get_us_grant, the cited references of
+ *  get_bibliography and get_patent_summary, and the family part of
+ *  get_patent_summary).
  *
  *  Measured on the CRISPR family (EP2784162B1, US application 13/842,859),
  *  compact JSON: get_family 236 KB, get_application_documents 263 KB,
@@ -18,7 +19,8 @@
 import { deriveInForceSummary } from '../ops/in-force.js';
 import type { CitedReference, FamilyResponse, LegalEvent, LegalResponse } from '../ops/types.js';
 import { DOSSIER_NOTE, dossierLink, dossierOffices, globalDossierLink } from '../dossier-links.js';
-import type { RepresentativeMember } from '../representative-publication.js';
+import { parsePublicationNumber } from '../patent-number.js';
+import { isGrantKind, type FamilyRepresentatives, type RepresentativeMember } from '../representative-publication.js';
 import type { ODPDocumentRecord, ODPDocumentsResponse } from '../uspto-odp/documents.js';
 import type { ODPApplicationRecord, ODPSearchResponse } from '../uspto-odp/patent-search.js';
 
@@ -241,24 +243,64 @@ export interface CitedReferencesOptions {
 	offset?: number;
 	/** Only the references that this party cited. */
 	citedBy?: CitedBy;
+	/**
+	 * The publication number that the caller asked for, with its kind code. The
+	 * `docId` of an OPS bibliography can come without the kind, so the kind is
+	 * read from this number first.
+	 */
+	publication?: string;
+}
+
+/**
+ * The hint for a granted patent that has no examiner-cited reference, or
+ * undefined when the hint does not apply.
+ *
+ * The search report is a part of the A publication (or of the WO publication
+ * for a Euro-PCT application), and OPS gives the references of each publication
+ * separately. Thus the B publication frequently has no examiner reference:
+ * EP2549918B1 has none with cited_by="examiner", EP3641636B1 has no cited
+ * references, and all 588 references of EP2784162B1 are applicant-cited
+ * (measured 2026-11-22). Without the hint an agent reports "the examiner cited
+ * nothing", which is wrong.
+ *
+ * Not for a US grant: the USPTO prints the references on the grant itself.
+ * The hint uses only `patent_number`, which every tool list has.
+ */
+function examinerReferencesHint(publication: string | undefined, examinerCited: number): string | undefined {
+	if (examinerCited > 0 || !publication) return undefined;
+	const parsed = parsePublicationNumber(publication);
+	if (!parsed || parsed.country === 'US' || !isGrantKind(parsed.kind)) return undefined;
+	return (
+		`This publication (${publication}, a granted patent) has no examiner-cited reference. That does not mean that the examiner ` +
+		'cited nothing: the search report (the examiner X/Y/A references) is usually on the A publication (A1, A2 or A3) or on the ' +
+		'WO publication of the same application. Call get_bibliography with the patent_number of that publication; ' +
+		'get_patent_summary or get_family names the publications of the application.'
+	);
 }
 
 /**
  * A bibliography with one page of its cited references, the totals and the
  * counts per citing party (`citedReferencesByCitedBy`, over every reference).
- * A bibliography without cited references is given back as it is. The value
- * given is not changed: the page is cut after the cache read, so the cached
- * entry keeps every reference and no shape version changes.
+ * The value given is not changed: the page is cut after the cache read, so the
+ * cached entry keeps every reference and no shape version changes.
  *
  * The hint names `cited_offset` and also `patstat_patent`, which every tool
  * list has had (a client can hold a tool list from before `cited_offset`).
+ *
+ * A granted patent (not US) without an examiner-cited reference also gets
+ * `examinerReferencesHint` (see the function of that name), with or without
+ * cited references. All other bibliographies without cited references, and
+ * the `full` view, are given back as they are.
  */
 export function withCitedReferencesPage<B extends { docId?: string; citedReferences?: CitedReference[] }>(
 	biblio: B,
 	options: CitedReferencesOptions = {},
 ) {
-	const all = biblio.citedReferences;
-	if (!Array.isArray(all) || all.length === 0 || options.view === 'full') return biblio;
+	if (options.view === 'full') return biblio;
+	const all = Array.isArray(biblio.citedReferences) ? biblio.citedReferences : [];
+	const publication = options.publication ?? biblio.docId;
+	const examinerHint = examinerReferencesHint(publication, all.filter((r) => r.citedBy === 'examiner').length);
+	if (all.length === 0) return examinerHint ? { ...biblio, examinerReferencesHint: examinerHint } : biblio;
 	const matched = options.citedBy ? all.filter((r) => r.citedBy === options.citedBy) : all;
 	const offset = options.offset ?? 0;
 	const rows = page(matched, options.limit ?? CITED_REFERENCES_DEFAULT_LIMIT, offset);
@@ -279,6 +321,68 @@ export function withCitedReferencesPage<B extends { docId?: string; citedReferen
 						`with patent_number${number} and cited_offset=${offset + rows.length} (cited_limit up to ${ANSWER_MAX_LIMIT}; ` +
 						'cited_by="examiner" for the examiner-cited references only). If get_bibliography has no cited_offset input in ' +
 						'your tool list, patstat_patent gives every backward citation of the patent with its origin.',
+				}
+			: {}),
+		...(examinerHint ? { examinerReferencesHint: examinerHint } : {}),
+	};
+}
+
+// ============================================================================
+// get_patent_summary: the family part
+// ============================================================================
+
+/** The number of family members (applications) in the family part of get_patent_summary. */
+export const SUMMARY_FAMILY_MEMBERS = 20;
+/**
+ * The number of publication rows (`familyMembers`) in the family part of
+ * get_patent_summary. Fewer than the members: each member already lists its
+ * publications, so the rows repeat them. The list stays because a client
+ * reads it (the CLI prints the first 8 rows).
+ */
+export const SUMMARY_FAMILY_PUBLICATIONS = 10;
+
+/** The family part of get_patent_summary before the cut: the simple family with its coverage and representatives blocks. */
+interface SummaryFamilyInput {
+	docId?: string;
+	familyMembers?: unknown[];
+	representatives?: FamilyRepresentatives;
+}
+
+/**
+ * The family part of get_patent_summary: the first members
+ * (`representatives.members`, one entry per application) and the first
+ * publication rows (`familyMembers`) of the simple family, with the true
+ * totals. A large family made this part 25 to 30 KB (EP3766408 and EP3928688:
+ * 48 to 78 rows and 40 to 60 members, measured 2026-11-22).
+ *
+ * All other fields stay whole: `totalCount`, the `extendedFamily` coverage
+ * block and the note of `representatives` (written from all the members). The
+ * value given is not changed and nothing here is cached.
+ *
+ * The hint names get_family and get_patent_family with `patent_number` only,
+ * the one input that these tools have in every tool list.
+ */
+export function summaryFamily<F extends SummaryFamilyInput>(family: F, docId: string) {
+	const rows = family.familyMembers ?? [];
+	const members = family.representatives?.members ?? [];
+	const keptRows = rows.slice(0, SUMMARY_FAMILY_PUBLICATIONS);
+	const keptMembers = members.slice(0, SUMMARY_FAMILY_MEMBERS);
+	const cut = keptRows.length < rows.length || keptMembers.length < members.length;
+	return {
+		...family,
+		...(family.familyMembers ? { familyMembers: keptRows } : {}),
+		...(family.representatives ? { representatives: { ...family.representatives, members: keptMembers } } : {}),
+		familyMembersTotal: rows.length,
+		familyMembersReturned: keptRows.length,
+		...(family.representatives ? { representativesTotal: members.length, representativesReturned: keptMembers.length } : {}),
+		...(cut
+			? {
+					hint:
+						`The first ${keptRows.length} of ${rows.length} publications` +
+						(family.representatives ? ` and the first ${keptMembers.length} of ${members.length} members (applications)` : '') +
+						` of the simple family. For all of them, call get_family with patent_number "${docId}": it gives the extended ` +
+						'INPADOC family, one page of members with the totals and the count per office. get_patent_family with the same ' +
+						'patent_number gives the simple family only.',
 				}
 			: {}),
 	};
