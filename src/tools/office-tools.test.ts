@@ -108,6 +108,21 @@ describe('officeTools()', () => {
 		expect(answer.provider).toBe('epo_ops');
 	});
 
+	it('get_search_syntax epo_ops states the relations and the rule for a name: `=` or `all`, never `any`', async () => {
+		const syntax = byName.get('get_search_syntax')!;
+		const answer = (await syntax.handler(
+			syntax.input.parse({ provider: 'epo_ops' }),
+			contextOver(async () => new Response('', { status: 500 }))
+		)) as { summary: string; relations: Record<string, string>; fields: Record<string, string> };
+		expect(Object.keys(answer.relations)).toEqual(['=', 'all', 'any']);
+		expect(answer.relations.all).toContain('ALL the words');
+		expect(answer.relations.any).toContain('ANY ONE of the words');
+		expect(answer.relations.any).toContain('Never use `any` on a name (pa, in, ia)');
+		expect(answer.relations.any).toContain('Inc, Labs, Co, Ltd');
+		expect(answer.summary).toContain('For a name (pa, in, ia) use `=` or `all`, never `any`.');
+		expect(answer.fields.ia).toBe('inventor or applicant');
+	});
+
 	it('runs get_bibliography end to end over the fake host: token mint, OPS read, the navigation reference', async () => {
 		const upstream = recordedOps();
 		const ctx = contextOver(upstream.fetch);

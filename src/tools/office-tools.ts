@@ -132,14 +132,26 @@ const SEARCH_SYNTAX: Record<string, unknown> = {
 		provider: 'epo_ops',
 		language: 'EPO OPS CQL',
 		summary:
-			'CQL query language. Combine field=value terms with and/or/not. Quote multi-word values.',
+			'CQL query language. Combine field=value terms with and/or/not. Quote multi-word values. ' +
+			'Three relations join a field to a quoted value: `=`, `all` and `any` (see `relations`). ' +
+			'For a name (pa, in, ia) use `=` or `all`, never `any`.',
+		relations: {
+			'=': 'the value as given, e.g. pa="sonavi labs". The default; use it for a name',
+			all: 'ALL the words, in any order, e.g. pa all "sonavi labs". Also correct for a name',
+			any:
+				'ANY ONE of the words, e.g. cpc any "H01M50/20 H01M10/05" (one class or the other). Never use `any` on a ' +
+				'name (pa, in, ia): a legal-form word (Inc, Labs, Co, Ltd) matches thousands of companies. Measured on OPS ' +
+				'2026-11-22: pa any "sonavi labs" answers 27,132 documents (Altis Labs, Cockroach Labs, …); ' +
+				'pa all "sonavi labs" and pa="sonavi labs" answer the 10 documents of Sonavi Labs',
+		},
 		fields: {
 			ti: 'title, e.g. ti="battery separator"',
 			ab: 'abstract',
 			ta: 'title or abstract',
 			txt: 'title, abstract, applicant, inventor',
-			pa: 'applicant, e.g. pa=siemens',
+			pa: 'applicant, e.g. pa=siemens or pa="sonavi labs" (not pa any "…")',
 			in: 'inventor',
+			ia: 'inventor or applicant',
 			pn: 'publication number, e.g. pn=EP1000000',
 			ap: 'application number',
 			pr: 'priority number',

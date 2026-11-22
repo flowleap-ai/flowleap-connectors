@@ -44,6 +44,7 @@
 import { z } from 'zod';
 import { recordCacheRead } from '../cache-visibility.js';
 import type { ProviderReadResult } from '../cached-provider-read.js';
+import { nameAnyHint } from '../ops/name-any-hint.js';
 import type { BiblioData, SearchResultItem } from '../ops/types.js';
 import { parseEnrichKeys } from '../uspto-odp/enrichment.js';
 import type { ODPSearchRequest } from '../uspto-odp/patent-search.js';
@@ -342,12 +343,19 @@ export async function searchPatentsHandler(input: SearchPatentsInput, ctx: ToolC
 		...(data.countryFilter ? { countryFilter: data.countryFilter } : {}),
 	};
 
+	// Add-only `hint`: the query uses `any` with two or more words on a name
+	// index (pa, in, ia), so `total` counts every document with any one of the
+	// words. Computed here, after the cached read; absent for every other query.
+	const hint = nameAnyHint(input.query);
+	const hintEcho = hint ? { hint } : {};
+
 	if (!input.details) {
 		// Opt-out: bare references in the tool's historical item shape.
 		// `query` is the add-only echo (#278 ride-along).
 		return {
 			query: input.query,
 			...totalsEcho,
+			...hintEcho,
 			range: data.range,
 			docs: docIds.map(
 				(docId) => withDocumentReference({
@@ -382,6 +390,7 @@ export async function searchPatentsHandler(input: SearchPatentsInput, ctx: ToolC
 	return {
 		query: input.query,
 		...totalsEcho,
+		...hintEcho,
 		...(detailsUnavailable > 0 ? { detailsUnavailable } : {}),
 		range: data.range,
 		docs: hydrated.map(item => withDocumentReference(item.doc)),
