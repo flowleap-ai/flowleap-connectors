@@ -107,7 +107,7 @@ interface OfficeRule {
  */
 const EP: OfficeRule = {
 	label: 'European Patent Register',
-	content: 'All documents in the file (search opinion, communications, replies), as PDF.',
+	content: 'All documents in the file (search opinion, communications, replies), as PDF. A person must pass a human check first.',
 	searchUrl: 'https://register.epo.org/',
 	searchContent: 'Then open the tab "All documents".',
 	deepUrl(member) {
@@ -133,7 +133,7 @@ const EP: OfficeRule = {
  */
 const WO: OfficeRule = {
 	label: 'WIPO PATENTSCOPE',
-	content: 'The PCT documents (search report, written opinion of the ISA, IPRP), as PDF.',
+	content: 'The PCT documents (search report, written opinion of the ISA, IPRP), as PDF. It can ask for a CAPTCHA.',
 	searchUrl: 'https://patentscope.wipo.int/search/en/search.jsf',
 	searchContent: 'Then open the tab "Documents".',
 	deepUrl(member) {
@@ -262,7 +262,7 @@ const CN: OfficeRule = {
  */
 const CA: OfficeRule = {
 	label: 'Canadian Patents Database',
-	content: 'The CA case, with the documents of the file (examiner requisitions, replies) as PDF.',
+	content: 'The CA case, with the documents of the file (examiner requisitions, replies) as PDF. On "too many requests", wait and try again.',
 	searchUrl: 'https://brevets-patents.ic.gc.ca/opic-cipo/cpd/eng/search/number.html',
 	searchContent: 'Then open the documents of the file.',
 	deepUrl(member) {
@@ -422,7 +422,7 @@ export function globalDossierLink(members: readonly DossierMember[]): DossierLin
 		url: `https://globaldossier.uspto.gov/result/${path}/1`,
 		content:
 			'The files of the whole family at the US, EP, JP, KR and CN offices (and CA, AU, IL where available), ' +
-			'each document as PDF, with machine translation into English. Sign-in with a free USPTO.gov account is necessary. ' +
+			'each document as PDF, with machine translation into English. Sign-in with a free USPTO.gov account is necessary, and the family can take a minute to load. ' +
 			`If the link opens the home page, search there for ${shown}.`,
 		deepLink: true,
 	};
