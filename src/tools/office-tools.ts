@@ -26,6 +26,7 @@ import { getCacheKey } from '../cache-key.js';
 import { cachedProviderRead } from '../cached-provider-read.js';
 import { ErrorCodes } from '../contract/error-codes.js';
 import { InvalidRangeError, parseCitationsRange } from '../ops/citations-range.js';
+import { OpsTimeoutError } from '../ops/deadline.js';
 import { registerZeroHitHint } from '../ops/register-hint.js';
 import type { PriorityClaim } from '../ops/types.js';
 import { officeList, shortCoverageSentences, textOfficesOf, textSourceLabel } from '../office-coverage.js';
@@ -37,7 +38,8 @@ import {
 	documentsAnswer,
 	familyAnswer,
 	legalStatusPage,
-	legalStatusPayload,
+	summaryLegalStatus,
+	SUMMARY_LEGAL_EVENTS,
 } from './answer-size.js';
 import { DOSSIER_NOTE, dossierLink } from '../dossier-links.js';
 import type { ToolContext, ToolDefinition } from './definition.js';
@@ -126,6 +128,34 @@ function computePatentTerm(patentNumber: string, biblio: BiblioLike) {
 // ============================================================================
 // Search syntax reference (get_search_syntax)
 // ============================================================================
+
+/**
+ * The answer of search_register when the EP Register search did not answer in its time:
+ * `504 upstream_timeout`. `retryable` is true (the search has no fault of its own, and
+ * OPS can be faster on the next call), but the hint puts the narrower query first: the
+ * same query has the same cost at OPS. The hint uses only `query` and `range`, which
+ * are in each published schema of the tool.
+ */
+export function registerSearchTimeout(query: string, range: string, timeoutMs: number): ToolError {
+	const seconds = Math.round(timeoutMs / 1000);
+	const [begin, end] = range.split('-').map((part) => Number.parseInt(part, 10));
+	const rows = end - begin + 1;
+	const smallerRange = rows > 5 ? `${begin}-${begin + 4}` : undefined;
+	const hint =
+		'Make the search smaller, then send it again. ' +
+		(smallerRange
+			? `Ask for fewer rows: range "${smallerRange}" (OPS builds one full register record for each row; \`total\` is still the count of the whole query). `
+			: '') +
+		'Make the query narrower: add an applicant (and pa=<name>), a publication date (and pd>=20200101), or an IPC class (and ic=<class>). ' +
+		'Use one surname or one distinctive word for a name, not a long quoted name. ' +
+		'If the same query fails again, do not send it a third time.';
+	return new ToolError(
+		504,
+		ErrorCodes.upstream_timeout,
+		`The EP Register search did not answer in ${seconds} seconds. The EPO register search is slow for a query with many rows or many matches. ${hint}`,
+		{ service: 'EPO OPS', retryable: true, timeout_seconds: seconds, query, range, hint },
+	);
+}
 
 const SEARCH_SYNTAX: Record<string, unknown> = {
 	epo_ops: {
@@ -321,7 +351,15 @@ const definitions: ToolDefinition[] = [
 				}
 				throw error;
 			}
-			const page = unwrapRead(await ctx.connectors.ops.searchRegister(input.query, input.range));
+			const read = await ctx.connectors.ops.searchRegister(input.query, input.range);
+			// A register search that timed out answers its own code. The generic answer
+			// (503 upstream_unavailable, "retry the same query") made a test user send
+			// the same slow query three times. Failures are not cached, so the query
+			// must change: the hint says how, with inputs that every tool list has.
+			if (!read.ok && read.cause instanceof OpsTimeoutError) {
+				throw registerSearchTimeout(input.query, input.range, read.cause.timeoutMs);
+			}
+			const page = unwrapRead(read);
 			// Computed after the cache, so a cached zero-hit page gets it too and
 			// the cached datum does not carry it (#582). Suggested, never run.
 			const hint = page.total === 0 ? registerZeroHitHint(input.query) : undefined;
@@ -483,7 +521,11 @@ const definitions: ToolDefinition[] = [
 			'(it can be years after the event) and `effectiveDate`, where present, is the date the event takes effect. ' +
 			`Events come newest record first, ${LEGAL_STATUS_DEFAULT_LIMIT} per call by default: \`eventsTotal\` is the number of all events, ` +
 			'`eventsReturned` the number in this answer. Use `offset` for the next page or a higher `limit` for more. ' +
-			'`designatedStates` and `extensionStates` are always computed from all events.',
+			'`designatedStates` and `extensionStates` are always computed from all events. ' +
+			'For an EP publication, `inForceSummary` answers "in force where": one row per state with `status` ' +
+			'(in_force, lapsed, expired, revoked or unknown), the lapse date and code, and the newest renewal fee; ' +
+			'`statesWithoutEvents` lists the states that the events say nothing about. It is ' +
+			'derived from all the INPADOC events, can be incomplete or late, and is not proof that a right is in force.',
 		input: patentNumberInput.extend({
 			limit: z
 				.number()
@@ -776,7 +818,10 @@ const definitions: ToolDefinition[] = [
 	tool({
 		name: 'get_patent_summary',
 		description:
-			'Compound snapshot for a publication number: bibliography, legal status, family and estimated term in one call.',
+			'Compound snapshot for a publication number: bibliography, legal status, family and estimated term in one call. ' +
+			`\`legalStatus\` is compact: the designated states, for an EP publication \`inForceSummary\` (the status per state, ` +
+			`derived from all the INPADOC legal events; not proof that a right is in force) and the newest ${SUMMARY_LEGAL_EVENTS} events ` +
+			'with `eventsTotal`. For the other events, call get_legal_status.',
 		input: patentNumberInput,
 		access: 'epoOps',
 		handler: async (input, ctx) => {
@@ -784,7 +829,7 @@ const definitions: ToolDefinition[] = [
 			const { ops } = ctx.connectors;
 			const [biblio, legal, family] = await Promise.allSettled([
 				(async () => unwrapRead(await ops.getBiblio(doc)))(),
-				(async () => legalStatusPayload(doc, unwrapRead(await ops.getLegalStatus(doc))))(),
+				(async () => summaryLegalStatus(doc, unwrapRead(await ops.getLegalStatus(doc))))(),
 				// Same simple-family trap as get_patent_family, same coverage note (#450).
 				(async () => withExtendedFamilyCoverage(ctx, unwrapRead(await ops.getEquivalentsFamily(doc)), doc))(),
 			]);

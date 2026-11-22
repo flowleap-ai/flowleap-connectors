@@ -6,7 +6,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { readFileSync } from 'node:fs';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createConnectors, ErrorCodes, evidenceAnchor, evidenceAnchorLabel, evidenceSource, officeTools, ToolError, toolInputJsonSchema, type ToolContext } from '../index.js';
 import { createFakeHost } from '../__tests__/fake-host.js';
 
@@ -216,5 +216,149 @@ describe('evidence anchors on the passage tools', () => {
 			'get_bibliography', { patent_number: 'EP1234567B1' });
 		expect([biblio.docId, biblio.anchor, biblio.documentReference]).toEqual(['EP1234567.B1', 'EP1234567B1:bibliography', { publicationNumber: 'EP1234567B1', section: 'bibliography' }]);
 		expect(biblio).not.toHaveProperty('sources');
+	});
+});
+
+/**
+ * get_patent_summary over the recorded EP2110298 answers (biblio, legal status,
+ * family): the legal-status part is compact (AGENTS.md "Answer size").
+ */
+describe('get_patent_summary answer size', () => {
+	const recorded: Array<[string, string]> = [
+		['/legal/', fixture('ep2110298-legal.xml')],
+		['/biblio', fixture('ep2110298a3-biblio.xml')],
+		['/equivalents', fixture('ep1000000-equivalents.xml')],
+		['/family/', fixture('family-ep2110298.xml')],
+	];
+	const fetch = async (input: string | URL): Promise<Response> => {
+		const url = String(input);
+		if (url === 'https://ops.epo.org/3.2/auth/accesstoken') return Response.json({ access_token: 'tok-1', expires_in: 1200 });
+		const body = recorded.find(([part]) => url.includes(part))?.[1];
+		return body === undefined ? new Response('not recorded', { status: 404 }) : new Response(body, { status: 200 });
+	};
+
+	it('answers the in-force summary and the newest 10 legal events, in less than 10 KB', async () => {
+		const summary = byName.get('get_patent_summary')!;
+		const answer = (await summary.handler(summary.input.parse({ patent_number: 'EP2110298' }), contextOver(fetch))) as {
+			bibliography: unknown;
+			family: unknown;
+			term: unknown;
+			errors?: unknown;
+			legalStatus: {
+				events: unknown[];
+				eventsTotal: number;
+				eventsReturned: number;
+				designatedStates: string[];
+				hint: string;
+				inForceSummary: {
+					granted: boolean;
+					grantDate: string;
+					counts: Record<string, number>;
+					states: unknown[];
+					statesWithoutEvents: string[];
+					caveat: string;
+				};
+			};
+		};
+		expect(answer.errors).toBeUndefined();
+		expect(answer.bibliography).toBeTruthy();
+		expect(answer.family).toBeTruthy();
+		expect(answer.term).toBeTruthy();
+		expect(answer.legalStatus).toMatchObject({ eventsTotal: 25, eventsReturned: 10 });
+		expect(answer.legalStatus.events).toHaveLength(10);
+		expect(answer.legalStatus.designatedStates).toHaveLength(35);
+		expect(answer.legalStatus.hint).toContain('get_legal_status');
+		expect(answer.legalStatus.inForceSummary).toMatchObject({
+			granted: true,
+			grantDate: '2014-08-06',
+			counts: { lapsed: 8, unknown: 30 },
+		});
+		expect(answer.legalStatus.inForceSummary.states).toHaveLength(8);
+		expect(answer.legalStatus.inForceSummary.statesWithoutEvents).toHaveLength(30);
+		expect(answer.legalStatus.inForceSummary.caveat).toContain('not proof that a right is in force');
+		expect(Buffer.byteLength(JSON.stringify(answer))).toBeLessThan(10_000);
+	});
+
+	it('get_legal_status gives the same in-force summary with the events', async () => {
+		const legal = byName.get('get_legal_status')!;
+		const answer = (await legal.handler(legal.input.parse({ patent_number: 'EP2110298' }), contextOver(fetch))) as {
+			eventsTotal: number;
+			inForceSummary: { filingDate: string; expiryDate: string; states: Array<{ state: string; status: string }> };
+		};
+		expect(answer.eventsTotal).toBe(25);
+		expect(answer.inForceSummary).toMatchObject({ filingDate: '2009-01-19', expiryDate: '2029-01-19' });
+		expect(answer.inForceSummary.states.filter((row) => row.status === 'lapsed').map((row) => row.state).sort()).toEqual(
+			['DE', 'ES', 'FR', 'GB', 'GR', 'NL', 'NO', 'PT'],
+		);
+	});
+});
+
+/**
+ * search_register when the EP Register search does not answer: one upstream
+ * call, no retry, and a typed 504 with a hint that needs only `query` and `range`.
+ */
+describe('search_register timeout', () => {
+	afterEach(() => {
+		vi.useRealTimers();
+	});
+
+	it('answers 504 upstream_timeout after 25 seconds, with retryable and a hint to make the search smaller', async () => {
+		vi.useFakeTimers();
+		const searches: string[] = [];
+		const fetch = (input: string | URL, init?: RequestInit): Promise<Response> => {
+			const url = String(input);
+			if (url === 'https://ops.epo.org/3.2/auth/accesstoken') {
+				return Promise.resolve(Response.json({ access_token: 'tok-1', expires_in: 1200 }));
+			}
+			searches.push(url);
+			// OPS does not answer: the promise ends only when the attempt is aborted.
+			return new Promise((_, reject) => {
+				init?.signal?.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' })));
+			});
+		};
+		const ctx: ToolContext = { connectors: createConnectors(createFakeHost({ fetch })) };
+		const search = byName.get('search_register')!;
+		const outcome = search.handler(search.input.parse({ query: 'op=stihl and pa=husqvarna' }), ctx).catch((error) => error);
+
+		// At 24 seconds the search is still open: the 20 s default of a request does not apply.
+		await vi.advanceTimersByTimeAsync(24_000);
+		expect(searches).toHaveLength(1);
+		await vi.advanceTimersByTimeAsync(1_500);
+		const failure = await outcome;
+
+		expect(failure).toBeInstanceOf(ToolError);
+		expect(failure).toMatchObject({
+			status: 504,
+			code: ErrorCodes.upstream_timeout,
+			details: { service: 'EPO OPS', retryable: true, timeout_seconds: 25, query: 'op=stihl and pa=husqvarna', range: '1-25' },
+		});
+		expect(failure.code).toBe('upstream_timeout');
+		expect(failure.message).toContain('did not answer in 25 seconds');
+		// The hint uses the two inputs that every published schema of the tool has.
+		expect(failure.details.hint).toContain('range "1-5"');
+		expect(failure.details.hint).toContain('pa=<name>');
+		expect(failure.details.hint).toContain('pd>=');
+		// A slow search is not sent again: one upstream call for the request.
+		expect(searches).toHaveLength(1);
+	});
+
+	it('a range of 5 rows or fewer gets no smaller range in the hint', async () => {
+		const { registerSearchTimeout } = await import('./office-tools.js');
+		const failure = registerSearchTimeout('op=stihl', '1-5', 25_000);
+		expect((failure.details as { hint: string }).hint).not.toContain('Ask for fewer rows');
+		expect((failure.details as { hint: string }).hint).toContain('Make the query narrower');
+	});
+
+	it('a failure that is not a timeout keeps its code: 503 upstream_unavailable', async () => {
+		const fetch = async (input: string | URL): Promise<Response> =>
+			String(input) === 'https://ops.epo.org/3.2/auth/accesstoken'
+				? Response.json({ access_token: 'tok-1', expires_in: 1200 })
+				: new Response('bad gateway', { status: 502 });
+		const ctx: ToolContext = {
+			connectors: createConnectors(createFakeHost({ fetch, now: FIXED_NOW, settings: { opsMaxSingleSleepMs: 1 } })),
+		};
+		const search = byName.get('search_register')!;
+		const failure = await search.handler(search.input.parse({ query: 'op=stihl' }), ctx).catch((error) => error);
+		expect(failure).toMatchObject({ status: 503, code: ErrorCodes.upstream_unavailable });
 	});
 });

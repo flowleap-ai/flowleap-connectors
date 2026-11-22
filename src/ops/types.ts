@@ -32,7 +32,7 @@
  * figure binaries and the heavy claims/description fetches, against paid EPO
  * quota. A datum that cannot afford that keeps the finer lever the module
  * already uses — a `-vN` suffix in its own datum string
- * (`publication-v5:claims`, `legal-v3`). Those suffixes are why some datums
+ * (`publication-v5:claims`, `legal-v4`). Those suffixes are why some datums
  * survived earlier shape changes and `family`, which never had one, did not.
  *
  * The OPS counterpart of GRAPH_RESPONSE_SHAPE_VERSION
@@ -529,6 +529,16 @@ export interface LegalResponse {
 	designatedStates: string[];
 	/** Extension/validation states, rolled up from the AX event with the latest date. Empty when there is none. */
 	extensionStates: string[];
+	/**
+	 * The filing date of the application (`YYYY-MM-DD`), from the application reference of the
+	 * legal record. Absent when OPS gives none, and on a dated answer.
+	 */
+	filingDate?: string;
+	/**
+	 * The date of the B publication (`YYYY-MM-DD`), when the legal record lists one: the
+	 * evidence of grant that the in-force summary reads (./in-force.ts).
+	 */
+	grantDate?: string;
 }
 
 // ============================================================================

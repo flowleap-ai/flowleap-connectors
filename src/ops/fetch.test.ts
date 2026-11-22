@@ -16,7 +16,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { createFakeHost, upstreamCalls, type FakeHost } from "../__tests__/fake-host.js";
 import { ClientGoneError } from "../client-abort.js";
 import { createContext, type ConnectorContext } from "../context.js";
-import { OpsDeadlineExceededError } from "./deadline.js";
+import { OpsDeadlineExceededError, OpsTimeoutError } from "./deadline.js";
 import { opsFetch } from "./fetch.js";
 import { applyThrottling } from "./throttle.js";
 
@@ -133,5 +133,84 @@ describe("opsFetch client-gone handling", () => {
 			fetchCalls: 1,
 			charged: 1,
 		});
+	});
+});
+
+/**
+ * A slow answer (second test round on the hosted MCP server): the time of an
+ * attempt covers the body, a timeout is typed and not sent again, and an
+ * operation can ask for a longer request deadline.
+ */
+describe("opsFetch slow answers", () => {
+	/** A 200 whose headers arrive at once and whose body never ends. */
+	function openBody(): Response {
+		return new Response(new ReadableStream<Uint8Array>({ start() {} }), { status: 200 });
+	}
+
+	it("stops a body that does not end at the request deadline, with a typed timeout and no second call", async () => {
+		fetchStub.mockImplementation(async () => openBody());
+
+		const attempt = opsFetch(ctx, "/register/search/biblio?q=op%3Dstihl").catch((error) => error);
+		await vi.advanceTimersByTimeAsync(19_999);
+		expect(fetchStub).toHaveBeenCalledTimes(1);
+		await vi.advanceTimersByTimeAsync(2);
+		const failure = await attempt;
+
+		expect(failure).toBeInstanceOf(OpsTimeoutError);
+		expect(failure).toMatchObject({ statusCode: 503, upstreamStatus: 504, timeoutMs: 20_000, retryAfter: 30 });
+		expect(fetchStub).toHaveBeenCalledTimes(1);
+		expect(host.events).toContainEqual({ kind: "outcome", outcome: "timeout" });
+	});
+
+	it("an answer that never starts is the same typed timeout", async () => {
+		fetchStub.mockImplementation(
+			(_input: unknown, init: RequestInit) =>
+				new Promise((_, reject) => {
+					init.signal?.addEventListener("abort", () => reject(Object.assign(new Error("aborted"), { name: "AbortError" })));
+				})
+		);
+
+		const attempt = opsFetch(ctx, "/published-data/search?q=test").catch((error) => error);
+		await vi.advanceTimersByTimeAsync(20_001);
+
+		expect(await attempt).toBeInstanceOf(OpsTimeoutError);
+		expect(fetchStub).toHaveBeenCalledTimes(1);
+	});
+
+	it("deadlineMs gives one operation a longer deadline than the default of a request", async () => {
+		fetchStub.mockImplementation(async () => openBody());
+
+		let settled = false;
+		const attempt = opsFetch(ctx, "/register/search/biblio?q=op%3Dstihl", { deadlineMs: 25_000 })
+			.catch((error) => error)
+			.finally(() => {
+				settled = true;
+			});
+		await vi.advanceTimersByTimeAsync(24_000);
+		expect(settled).toBe(false);
+		await vi.advanceTimersByTimeAsync(1_001);
+
+		expect(await attempt).toMatchObject({ name: "OpsTimeoutError", timeoutMs: 25_000 });
+	});
+
+	it("deadlineMs never makes the deadline of the host shorter", async () => {
+		fetchStub.mockImplementation(async () => openBody());
+
+		let settled = false;
+		const attempt = opsFetch(ctx, "/published-data/search?q=test", { deadlineMs: 5_000 })
+			.catch((error) => error)
+			.finally(() => {
+				settled = true;
+			});
+		await vi.advanceTimersByTimeAsync(19_000);
+		expect(settled).toBe(false);
+		await vi.advanceTimersByTimeAsync(1_001);
+		expect(await attempt).toBeInstanceOf(OpsTimeoutError);
+	});
+
+	it("a body that ends in time is the answer, and no timer stays behind", async () => {
+		const result = await opsFetch(ctx, "/published-data/search?q=test");
+		expect(result).toBe("<ops-payload/>");
+		expect(vi.getTimerCount()).toBe(0);
 	});
 });

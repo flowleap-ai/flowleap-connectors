@@ -27,6 +27,7 @@ import {
   extractFulltextSections,
   extractImageInquiry,
   extractLegalEvents,
+  extractLegalRecordDates,
   extractProceduralSteps,
   extractRegisterBiblio,
   extractRegisterEvents,
@@ -262,10 +263,15 @@ async function fetchOpsXml(
   ctx: ConnectorContext,
   path: string,
   acceptType: string,
-  range?: string
+  range?: string,
+  deadlineMs?: number
 ): Promise<string> {
   try {
-    return await opsFetch(ctx, path, range ? { acceptType, range } : { acceptType });
+    return await opsFetch(ctx, path, {
+      acceptType,
+      ...(range ? { range } : {}),
+      ...(deadlineMs ? { deadlineMs } : {}),
+    });
   } catch (error) {
     throw asEpoUpstreamError(error, path);
   }
@@ -782,7 +788,9 @@ export async function getLegalStatus(
     // key would serve stateless events for up to 12h after deploy.
     // v3: same reasoning for the designated/extension state lists — a v2 entry
     // carries no AK/AX states, so it would answer a coverage question with silence.
-    cacheKey: epoCacheKey("legal-v3", cleanedDoc),
+    // v4: the payload gained `filingDate` and `grantDate` (the in-force summary reads
+    // them); a v3 entry would give a summary with no expiry date and no grant date.
+    cacheKey: epoCacheKey("legal-v4", cleanedDoc),
     ttlSeconds: EPO_CACHE_TTL_SECONDS.legal,
     fetchFresh: async () => {
       const xml = await fetchOpsXml(ctx,
@@ -792,7 +800,7 @@ export async function getLegalStatus(
 
       const json = await xmlToJson(xml);
       const events = extractLegalEvents(json);
-      return { docId: cleanedDoc, events, ...extractStateCoverage(events) };
+      return { docId: cleanedDoc, events, ...extractStateCoverage(events), ...extractLegalRecordDates(json) };
     },
   });
 }
@@ -1224,6 +1232,17 @@ export async function getRegisterBiblio(
 }
 
 /**
+ * The time one EP Register search has, in ms. The register search with the `biblio`
+ * constituent is the heaviest OPS search this module calls: OPS builds one full register
+ * record per row. A test user got a timeout on an opponent query (`op=`) three times out
+ * of three with the 20 s default of a request (the cause on the side of OPS was not
+ * measured live). 25 s is the longest time that still answers a typed error before the
+ * 30 s default timeout of the FlowLeap CLI. A longer time is not the full fix: the tool
+ * answers `upstream_timeout` with a hint to make the query narrower.
+ */
+export const REGISTER_SEARCH_DEADLINE_MS = 25_000;
+
+/**
  * EP Register search (`/register/search/biblio`, register CQL): the one OPS search
  * with a representative index (`re`), beside `op` opponent, `ia` inventor or
  * applicant, and the published-data indexes the register shares. The page
@@ -1249,7 +1268,8 @@ export async function searchRegister(
         xml = await fetchOpsXml(ctx,
           `/register/search/biblio?q=${encodeURIComponent(query)}`,
           "application/xml",
-          range
+          range,
+          REGISTER_SEARCH_DEADLINE_MS
         );
       } catch (error) {
         if (isOpsNoSearchResults(error)) {

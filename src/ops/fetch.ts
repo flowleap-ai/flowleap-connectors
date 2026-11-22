@@ -17,6 +17,7 @@ import {
   assertImposedWaitFits,
   fitDiscretionaryDelay,
   OpsDeadlineExceededError,
+  OpsTimeoutError,
   waitSecondsFrom,
   type SleepBudget,
 } from "./deadline.js";
@@ -63,6 +64,12 @@ type FetchOptions = {
    * to whatever is left of the request deadline, whichever is shorter.
    */
   timeoutMs?: number;
+  /**
+   * The wall-clock budget of this logical request in ms, retries included, for an
+   * operation that OPS answers slowly (the EP Register search). It can only make the
+   * budget longer: the host's deadline applies when it is the larger one.
+   */
+  deadlineMs?: number;
 };
 
 export async function opsFetch(
@@ -80,6 +87,7 @@ export async function opsFetch(
     maxRetries = 3,
     binary = false,
     timeoutMs = OPS_FETCH_TIMEOUT_MS,
+    deadlineMs = 0,
   } = options;
 
   // Observational (PRD 0001 S1): this request touched EPO OPS, whatever it ends up
@@ -94,7 +102,7 @@ export async function opsFetch(
   // `upstream_unavailable` + Retry-After well inside nginx's read window
   // instead of sleeping on EPO backpressure until the proxy emits a 504.
   const budget: SleepBudget = {
-    deadline: host.now() + (host.settings?.opsRequestDeadlineMs ?? DEFAULT_REQUEST_DEADLINE_MS),
+    deadline: host.now() + Math.max(host.settings?.opsRequestDeadlineMs ?? DEFAULT_REQUEST_DEADLINE_MS, deadlineMs),
     maxSingleSleepMs: host.settings?.opsMaxSingleSleepMs ?? DEFAULT_MAX_SINGLE_SLEEP_MS,
   };
 
@@ -107,6 +115,10 @@ export async function opsFetch(
   // ADR 0017, amended by PRD 0001 S4: charged once per logical request, at the
   // first upstream call actually emitted (below). Retries are the same request.
   let charged = false;
+
+  // The timer of the attempt in progress, and the time it has.
+  let timeoutId: ReturnType<typeof setTimeout> | undefined;
+  let attemptTimeoutMs = timeoutMs;
 
   for (let attempt = 0; attempt < maxRetries; attempt++) {
     // PRD 0001 S4: the client may have hung up while the previous attempt ran.
@@ -169,22 +181,23 @@ export async function opsFetch(
       // would otherwise make this await hang forever. On timeout the controller
       // aborts and fetch rejects with an AbortError, handled in the catch below.
       // The per-attempt timeout never outlives the request deadline.
+      //
+      // The timer runs until the BODY is read, not only until the headers arrive.
+      // Before, it stopped at the headers: OPS can send the headers of a slow
+      // answer at once and the body much later (the EP Register search builds one
+      // register record per row), and that read had no limit. The request then
+      // ended only when the client or the proxy gave up, with no typed error.
       const controller = new AbortController();
-      const attemptTimeoutMs = Math.min(timeoutMs, Math.max(0, budget.deadline - host.now()));
-      const timeoutId = setTimeout(() => controller.abort(), attemptTimeoutMs);
+      attemptTimeoutMs = Math.min(timeoutMs, Math.max(0, budget.deadline - host.now()));
+      timeoutId = setTimeout(() => controller.abort(), attemptTimeoutMs);
 
-      let response: Response;
-      try {
-        response = await host.fetch(fullUrl, {
-          method,
-          headers: fetchHeaders,
-          body,
-          // Whichever fires first: this attempt's timeout, or the client leaving.
-          signal: withClientAbort(host, controller.signal),
-        });
-      } finally {
-        clearTimeout(timeoutId);
-      }
+      const response = await host.fetch(fullUrl, {
+        method,
+        headers: fetchHeaders,
+        body,
+        // Whichever fires first: this attempt's timeout, or the client leaving.
+        signal: withClientAbort(host, controller.signal),
+      });
 
       // Handle throttle headers
       await handleThrottleResponse(ctx, path, response.headers, credentials);
@@ -199,6 +212,8 @@ export async function opsFetch(
         const jitteredDelay = delay + Math.random() * 1000;
 
         if (attempt < maxRetries - 1) {
+          // This attempt is done: its timer must not run during the wait.
+          clearTimeout(timeoutId);
           // EPO told us how long to wait. Wait it in full, or refuse now with
           // that same Retry-After — never sleep past the deadline.
           assertImposedWaitFits(
@@ -231,17 +246,20 @@ export async function opsFetch(
         // message carries the fault code and the fault message that OPS put in
         // the body, never the body: raw fault XML (or proxy HTML) must not go
         // into an answer.
-        const text = await response.text();
+        const text = await readBody(controller.signal, () => response.text());
         throw new OpsFaultError(response.status, parseOpsFault(text));
       }
 
       if (binary) {
-        const arrayBuffer = await response.arrayBuffer();
+        const arrayBuffer = await readBody(controller.signal, () => response.arrayBuffer());
         return Buffer.from(arrayBuffer) as any;
       }
 
-      return await response.text();
+      return await readBody(controller.signal, () => response.text());
     } catch (error) {
+      // The attempt is over, with an answer or with an error: stop its timer.
+      clearTimeout(timeoutId);
+
       // Deterministic key conditions must not burn retries and must reach the route
       // (both mapped to 400): a rejected USER credential re-mints identically, and a
       // paid request with no key + fallback denied (ADR 0008) throws before any mint.
@@ -282,11 +300,7 @@ export async function opsFetch(
       // client gets a structured "retry shortly" steer instead of nginx HTML.
       if (error instanceof Error && error.name === "AbortError") {
         host.onOutcome?.({ kind: "outcome", outcome: "timeout" });
-        throw new UpstreamUnavailableError(OPS_SERVICE_NAME, {
-          upstreamStatus: 504,
-          retryAfter: OPS_DEFAULT_RETRY_AFTER_SECONDS,
-          message: `${OPS_SERVICE_NAME} request timed out. Please retry the same query shortly.`,
-        });
+        throw new OpsTimeoutError({ timeoutMs: attemptTimeoutMs, retryAfter: OPS_DEFAULT_RETRY_AFTER_SECONDS });
       }
 
       lastError = error as Error;
@@ -310,10 +324,38 @@ export async function opsFetch(
         }
         await abortableSleep(host, delay);
       }
+    } finally {
+      // Each way out of an attempt (an answer, an error, a retry) stops its timer.
+      clearTimeout(timeoutId);
     }
   }
 
   throw lastError || new Error("Failed after retries");
+}
+
+/**
+ * Read a response body inside the time of the attempt.
+ *
+ * A body read that the signal of `fetch` stops rejects with an AbortError in
+ * Node. A host `fetch` that does not connect the signal to the body would wait
+ * with no limit, so the abort of the attempt also ends the wait here.
+ */
+async function readBody<T>(attemptSignal: AbortSignal, read: () => Promise<T>): Promise<T> {
+  const timedOut = (): Error => Object.assign(new Error("The OPS response body did not end in time"), { name: "AbortError" });
+  if (attemptSignal.aborted) throw timedOut();
+  let onAbort: (() => void) | undefined;
+  const aborted = new Promise<never>((_, reject) => {
+    onAbort = () => reject(timedOut());
+    attemptSignal.addEventListener("abort", onAbort, { once: true });
+  });
+  const body = read();
+  // The read that lost the race must not become an unhandled rejection.
+  body.catch(() => undefined);
+  try {
+    return await Promise.race([body, aborted]);
+  } finally {
+    if (onAbort) attemptSignal.removeEventListener("abort", onAbort);
+  }
 }
 
 /**

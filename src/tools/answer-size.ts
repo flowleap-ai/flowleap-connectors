@@ -14,6 +14,7 @@
  *  entries keep the whole data and no shape version changes.
  *--------------------------------------------------------------------------------------------*/
 
+import { deriveInForceSummary } from '../ops/in-force.js';
 import type { FamilyResponse, LegalEvent, LegalResponse } from '../ops/types.js';
 import { DOSSIER_NOTE, dossierLink, dossierOffices, globalDossierLink } from '../dossier-links.js';
 import type { RepresentativeMember } from '../representative-publication.js';
@@ -151,21 +152,39 @@ export function withEventDate<E extends Pick<LegalEvent, 'date' | 'gazette'>>(ev
 }
 
 /**
- * The legal-status payload: every event with `eventDate`, and the state lists
- * at the top level. Shared by get_legal_status and get_patent_summary.
+ * The legal-status payload: every event with `eventDate`, the state lists at
+ * the top level and, for an EP publication, `inForceSummary`: the status per
+ * state derived from the events (../ops/in-force.ts). The summary depends on
+ * the date of the call, so it is computed here, after the cache read, and is
+ * never in a cached payload. Shared by get_legal_status and get_patent_summary.
  */
-export function legalStatusPayload(docId: string, data: LegalResponse) {
+export function legalStatusPayload(docId: string, data: LegalResponse, options: { today?: Date } = {}) {
+	const events = data.events.map(withEventDate);
+	const inForceSummary = deriveInForceSummary({
+		docId,
+		events,
+		designatedStates: data.designatedStates ?? [],
+		extensionStates: data.extensionStates ?? [],
+		filingDate: data.filingDate,
+		grantDate: data.grantDate,
+		today: options.today,
+	});
 	return {
 		docId,
-		events: data.events.map(withEventDate),
+		events,
 		designatedStates: data.designatedStates,
 		extensionStates: data.extensionStates,
+		...(inForceSummary ? { inForceSummary } : {}),
 	};
 }
 
-/** One page of the legal-status payload, with the totals. The state lists are always whole. */
-export function legalStatusPage(docId: string, data: LegalResponse, options: { limit?: number; offset?: number } = {}) {
-	const whole = legalStatusPayload(docId, data);
+/** One page of the legal-status payload, with the totals. The state lists and the in-force summary are always whole. */
+export function legalStatusPage(
+	docId: string,
+	data: LegalResponse,
+	options: { limit?: number; offset?: number; today?: Date } = {},
+) {
+	const whole = legalStatusPayload(docId, data, { today: options.today });
 	const offset = options.offset ?? 0;
 	const events = page(whole.events, options.limit ?? LEGAL_STATUS_DEFAULT_LIMIT, offset);
 	return {
@@ -174,6 +193,28 @@ export function legalStatusPage(docId: string, data: LegalResponse, options: { l
 		eventsTotal: whole.events.length,
 		eventsReturned: events.length,
 		offset,
+	};
+}
+
+/** The number of legal events in the legal-status part of get_patent_summary. */
+export const SUMMARY_LEGAL_EVENTS = 10;
+
+/**
+ * The legal-status part of get_patent_summary: the state lists, the in-force
+ * summary and the newest events only. A granted EP patent has one lapse event
+ * for each designated state, and the whole list made the summary 25 to 30 KB
+ * (measured on EP2784162B1). The rest of the events is get_legal_status, whose
+ * `limit` and `offset` are in every published schema of that tool.
+ */
+export function summaryLegalStatus(docId: string, data: LegalResponse, options: { today?: Date } = {}) {
+	const part = legalStatusPage(docId, data, { limit: SUMMARY_LEGAL_EVENTS, offset: 0, today: options.today });
+	if (part.eventsReturned >= part.eventsTotal) return part;
+	return {
+		...part,
+		hint:
+			`The newest ${part.eventsReturned} of ${part.eventsTotal} legal events. For the other events, call get_legal_status ` +
+			`with patent_number "${docId}" and offset=${part.eventsReturned} (or a higher limit). ` +
+			(part.inForceSummary ? '`inForceSummary` is computed from all the events.' : 'The state lists are computed from all the events.'),
 	};
 }
 

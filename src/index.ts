@@ -117,8 +117,10 @@ export * from './ops/csv.js';
 export * from './ops/rasterize.js';
 export * from './ops/xml-to-json.js';
 export * from './ops/extract.js';
+export * from './ops/in-force.js';
 export {
 	OpsDeadlineExceededError,
+	OpsTimeoutError,
 	assertImposedWaitFits,
 	fitDiscretionaryDelay,
 	waitSecondsFrom,

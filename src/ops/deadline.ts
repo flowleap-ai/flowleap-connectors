@@ -72,6 +72,29 @@ export class OpsDeadlineExceededError extends UpstreamUnavailableError {
 }
 
 /**
+ * One OPS attempt did not answer in its time: no headers, or a body that did not end.
+ *
+ * It extends {@link UpstreamUnavailableError}, so every caller that does not look for it
+ * answers `503 upstream_unavailable` as before. A caller that knows a better recovery
+ * than "send the same request again" reads the type: search_register answers
+ * `504 upstream_timeout` with a hint to make the query narrower.
+ */
+export class OpsTimeoutError extends UpstreamUnavailableError {
+	/** The time the attempt had, in ms. */
+	readonly timeoutMs: number;
+
+	constructor(options: { timeoutMs: number; retryAfter: number }) {
+		super(OPS_SERVICE_NAME, {
+			upstreamStatus: 504,
+			retryAfter: options.retryAfter,
+			message: `${OPS_SERVICE_NAME} request timed out. Please retry the same query shortly.`,
+		});
+		this.name = "OpsTimeoutError";
+		this.timeoutMs = options.timeoutMs;
+	}
+}
+
+/**
  * The message of a House-quota refusal: what is shared, and the two ways out — wait, or
  * use an own free EPO key, which has its own quota and never waits on this one.
  */

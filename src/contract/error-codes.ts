@@ -143,6 +143,12 @@ export const ErrorCodes = {
 	// ── Upstream provider failures (unified envelope chokepoints) ─────────────
 	/** 503 — transient upstream failure; retry the same request (carries `service`, optional `retry_after`). */
 	upstream_unavailable: 'upstream_unavailable',
+	/**
+	 * 504 — a slow upstream search did not answer in its time, and the same request sent
+	 * again will probably time out again. Carries `service`, `retryable`, `timeout_seconds`
+	 * and `hint` (how to make the request narrower). First used by search_register.
+	 */
+	upstream_timeout: 'upstream_timeout',
 	/** 4xx/5xx passthrough — the upstream provider reported a failure. */
 	upstream_error: 'upstream_error',
 	/** 500 — unclassified server-side failure (fetch-with-retry catch-all). */

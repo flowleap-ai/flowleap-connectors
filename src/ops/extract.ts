@@ -842,6 +842,37 @@ export function extractLegalEvents(data: any): LegalEvent[] {
 }
 
 /**
+ * The two dates of the legal record that are not events: the filing date of the
+ * application and the date of the B publication (the grant). OPS lists each
+ * publication of the application as one family-member, with the same application
+ * reference. Both are absent when the record does not carry them.
+ */
+export function extractLegalRecordDates(data: any): { filingDate?: string; grantDate?: string } {
+	const members = data?.['patent-family']?.['family-member'];
+	if (!members) return {};
+
+	const docdbId = (reference: any): any => {
+		const ids = reference?.['document-id'];
+		const list = Array.isArray(ids) ? ids : ids ? [ids] : [];
+		return list.find((id) => id?.['@document-id-type'] === 'docdb') ?? list[0];
+	};
+	const text = (value: any): string | null => (typeof value === 'string' ? value : value?.text ?? value?.$ ?? null);
+
+	let filingDate: string | undefined;
+	let grantDate: string | undefined;
+	for (const member of Array.isArray(members) ? members : [members]) {
+		filingDate ??= normalizeOpsDate(text(docdbId(member?.['application-reference'])?.date));
+		const publication = docdbId(member?.['publication-reference']);
+		const date = normalizeOpsDate(text(publication?.date));
+		// The first B publication is the grant; a B2 (amended after opposition) is later.
+		if (/^B/i.test(text(publication?.kind) ?? '') && date && (!grantDate || date < grantDate)) {
+			grantDate = date;
+		}
+	}
+	return { ...(filingDate ? { filingDate } : {}), ...(grantDate ? { grantDate } : {}) };
+}
+
+/**
  * One legal event as the state roll-up reads it: the code, the date, and the two lists.
  * `date` is optional here because `extractLegalEvents` writes `''` when the OPS record
  * carries none, and an empty date must sort oldest rather than throw off the compare.

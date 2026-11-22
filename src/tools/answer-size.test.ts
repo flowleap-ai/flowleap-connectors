@@ -15,8 +15,10 @@ import {
 	documentsAnswer,
 	familyAnswer,
 	fileWrapperAnswer,
+	SUMMARY_LEGAL_EVENTS,
 	legalStatusPage,
 	legalStatusPayload,
+	summaryLegalStatus,
 } from './answer-size.js';
 import { officeTools } from './office-tools.js';
 
@@ -195,6 +197,116 @@ describe('legal status', () => {
 
 		const whole = legalStatusPage('EP2784162B1', data, { limit: 1000, offset: 0 });
 		expect(whole.events).toEqual(legalStatusPayload('EP2784162B1', data).events);
+	});
+});
+
+/** The 38 EPC states of a wide designation. */
+const EPC_STATES =
+	'AL AT BE BG CH CY CZ DE DK EE ES FI FR GB GR HR HU IE IS IT LI LT LU LV MC MK MT NL NO PL PT RO RS SE SI SK SM TR'.split(' ');
+
+/**
+ * A granted EP patent as EP2784162B1 is: one PG25 lapse event for each of 34
+ * designated states, renewal fees for the four states it stays in, and the
+ * prosecution events. 182 events, as measured on that patent.
+ */
+function grantedEpLegal(): LegalResponse {
+	const kept = ['DE', 'FR', 'GB', 'NL'];
+	const lapseText = 'LAPSED IN A CONTRACTING STATE [ANNOUNCED VIA POSTGRANT INFORMATION FROM NATIONAL OFFICE TO EPO]';
+	const lapses = EPC_STATES.filter((state) => !kept.includes(state)).map((state) => ({
+		code: 'PG25',
+		date: '2016-03-02',
+		country: 'EP',
+		text: lapseText,
+		gazette: { number: null, date: '2016-02-26' },
+		state,
+		effectiveDate: '2015-04-01',
+		detail: 'LAPSE BECAUSE OF FAILURE TO SUBMIT A TRANSLATION OF THE DESCRIPTION OR TO PAY THE FEE WITHIN THE PRESCRIBED TIME-LIMIT',
+	}));
+	const fees = [2026, 2025, 2024, 2023, 2022, 2021, 2020, 2019, 2018, 2017, 2016].flatMap((year) =>
+		kept.map((state) => ({
+			code: 'PGFP',
+			date: `${year}-04-02`,
+			country: 'EP',
+			text: 'ANNUAL FEE PAID TO NATIONAL OFFICE  [ANNOUNCED VIA POSTGRANT INFORMATION FROM NATIONAL OFFICE TO EPO]',
+			gazette: { number: null, date: `${year}-03-31` },
+			state,
+			paymentDate: `${year}-03-20`,
+			feeYear: year - 2012,
+		})),
+	);
+	const prosecution = legal(182 - lapses.length - fees.length).events;
+	return {
+		docId: 'EP2784162',
+		events: [...fees, ...lapses, ...prosecution],
+		designatedStates: EPC_STATES,
+		extensionStates: ['BA', 'ME'],
+		filingDate: '2013-12-12',
+		grantDate: '2015-04-08',
+	};
+}
+
+describe('in force where (inForceSummary)', () => {
+	const today = new Date('2026-11-22T12:00:00Z');
+
+	it('get_legal_status carries the summary of ALL events on every page', () => {
+		const data = grantedEpLegal();
+		const first = legalStatusPage('EP2784162B1', data, { limit: 50, offset: 0, today });
+		const last = legalStatusPage('EP2784162B1', data, { limit: 50, offset: 150, today });
+		expect(first.eventsTotal).toBe(182);
+		expect(first.inForceSummary).toMatchObject({
+			derivedFrom: 'inpadoc_legal_events',
+			granted: true,
+			expiryDate: '2033-12-12',
+			inForce: ['DE', 'FR', 'GB', 'NL'],
+			counts: { in_force: 4, lapsed: 34, unknown: 2 },
+		});
+		expect(first.inForceSummary?.caveat).toContain('not proof that a right is in force');
+		expect(last.inForceSummary).toEqual(first.inForceSummary);
+		expect(bytes(first)).toBeLessThan(CHAT_BUDGET);
+	});
+
+	it('the summary is not in the cached value: the input is not changed', () => {
+		const data = grantedEpLegal();
+		const before = JSON.stringify(data);
+		legalStatusPage('EP2784162B1', data, { today });
+		expect(JSON.stringify(data)).toBe(before);
+	});
+
+	it('a publication of a different office has no summary', () => {
+		expect(legalStatusPage('US10000000B2', { ...legal(3), docId: 'US10000000' }, { today })).not.toHaveProperty('inForceSummary');
+	});
+});
+
+describe('the legal-status part of get_patent_summary', () => {
+	const today = new Date('2026-11-22T12:00:00Z');
+
+	it('before: every event of a granted EP patent is more than 40 KB', () => {
+		expect(bytes(legalStatusPayload('EP2784162B1', grantedEpLegal(), { today }))).toBeGreaterThan(40_000);
+	});
+
+	it('is compact: the state lists, the in-force summary, the newest 10 events and the totals', () => {
+		const data = grantedEpLegal();
+		const part = summaryLegalStatus('EP2784162B1', data, { today });
+		expect(part.events).toHaveLength(SUMMARY_LEGAL_EVENTS);
+		expect(part.events).toEqual(legalStatusPayload('EP2784162B1', data, { today }).events.slice(0, SUMMARY_LEGAL_EVENTS));
+		expect(part).toMatchObject({ eventsTotal: 182, eventsReturned: 10, offset: 0, designatedStates: EPC_STATES });
+		expect(part.inForceSummary?.states).toHaveLength(38);
+		expect(part.inForceSummary?.statesWithoutEvents).toEqual(['BA', 'ME']);
+		expect(part.inForceSummary?.counts).toEqual({ in_force: 4, lapsed: 34, unknown: 2 });
+		expect(bytes(part)).toBeLessThan(8_000);
+	});
+
+	it('the hint names get_legal_status and the offset: a way that every published schema has', () => {
+		const part = summaryLegalStatus('EP2784162B1', grantedEpLegal(), { today }) as { hint?: string };
+		expect(part.hint).toContain('get_legal_status');
+		expect(part.hint).toContain('offset=10');
+		expect(part.hint).toContain('The newest 10 of 182 legal events');
+	});
+
+	it('a short event list is whole and has no hint', () => {
+		const part = summaryLegalStatus('EP1', legal(4), { today });
+		expect(part).toMatchObject({ eventsTotal: 4, eventsReturned: 4 });
+		expect(part).not.toHaveProperty('hint');
 	});
 });
 
