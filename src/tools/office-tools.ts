@@ -39,6 +39,7 @@ import {
 	legalStatusPage,
 	legalStatusPayload,
 } from './answer-size.js';
+import { DOSSIER_NOTE, dossierLink } from '../dossier-links.js';
 import type { ToolContext, ToolDefinition } from './definition.js';
 import { examinerBaselineTool } from './examiner-baseline.js';
 import { patentDocumentReference, withDocumentReference } from './document-reference.js';
@@ -835,7 +836,12 @@ const definitions: ToolDefinition[] = [
 	tool({
 		name: 'get_prosecution_timeline',
 		description:
-			'Chronological prosecution timeline for a publication number, merging EP register events and INPADOC legal events.',
+			'Chronological prosecution timeline for a publication number, merging EP register events and INPADOC legal events. ' +
+			'The events are codes and dates, not the documents. `dossier` is a link to the page of the office that shows ' +
+			'the documents of the file (for EP: the search page of the European Patent Register; get_family gives the ' +
+			'direct link to each member\'s file). The link is for the user to open in a browser: do not fetch it. ' +
+			'FlowLeap serves office action text for US files only (get_application_documents); for another office, ' +
+			'ask the user to download the PDF from that page and read it with the `ocr` tool.',
 		input: patentNumberInput,
 		access: 'epoOps',
 		handler: async (input, ctx) => {
@@ -891,11 +897,14 @@ const definitions: ToolDefinition[] = [
 			}
 
 			events.sort((a, b) => (a.date ?? '9999').localeCompare(b.date ?? '9999'));
+			const dossier = dossierLink({ representativePublication: doc });
 			return {
 				patentNumber: doc,
 				totalEvents: events.length,
 				events,
 				sourceErrors: Object.keys(sources).length ? sources : undefined,
+				// Not from a cache: built from the input number (../dossier-links.ts).
+				...(dossier ? { dossier, dossierNote: DOSSIER_NOTE } : {}),
 			};
 		},
 	}),
@@ -977,7 +986,14 @@ const definitions: ToolDefinition[] = [
 			'(`representativesTotal` is the number of all members, `representativesReturned` the number in this answer; ' +
 			'`offset` gives the next page), `countries` counts the members of the whole family by office, and the row list `members` is ' +
 			'not included. Set country (e.g. "US") to get only the members of one office. Set view="full" to get every member ' +
-			'and the `members` row list in one answer; for a large family that answer can be more than 200 KB.',
+			'and the `members` row list in one answer; for a large family that answer can be more than 200 KB. ' +
+			'DOSSIER LINKS: a member with `dossier` (`office`, `url`) has a direct link to its file at its office (EP Register ' +
+			'"All documents", PATENTSCOPE "Documents", J-PlatPat, KIPRIS, and the CA, AU and GB registers); `dossiers.offices` says per office what ' +
+			'that page shows and gives the search page for a member without a direct link (US, CN, old number formats), and ' +
+			'`dossiers.global` is one USPTO Global Dossier link for the whole family. These links are for the USER to open in a ' +
+			'browser: never fetch them. FlowLeap serves office action text for US files only (get_application_documents, ' +
+			'read_application_document); for another office, ask the user to download the office action PDF from the linked ' +
+			'page and read it with the `ocr` tool.',
 		input: z.object({
 			patent_number: flexibleId(2).describe(
 				'Publication number, e.g. EP1000000, US10123456, WO2020123456'

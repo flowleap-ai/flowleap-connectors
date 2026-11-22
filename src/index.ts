@@ -106,6 +106,7 @@ export { isClientGone, throwIfClientGone, abortableSleep, withClientAbort } from
 // ── Pure utilities ──────────────────────────────────────────────────────────
 export * from './patent-number.js';
 export * from './representative-publication.js';
+export * from './dossier-links.js';
 export * from './ops/types.js';
 export * from './ops/utils.js';
 export * from './ops/publication.js';

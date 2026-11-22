@@ -15,6 +15,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import type { FamilyResponse, LegalEvent, LegalResponse } from '../ops/types.js';
+import { DOSSIER_NOTE, dossierLink, dossierOffices, globalDossierLink } from '../dossier-links.js';
 import type { RepresentativeMember } from '../representative-publication.js';
 import type { ODPDocumentRecord, ODPDocumentsResponse } from '../uspto-odp/documents.js';
 import type { ODPApplicationRecord, ODPSearchResponse } from '../uspto-odp/patent-search.js';
@@ -61,6 +62,12 @@ function officeOfRepresentative(member: RepresentativeMember): string | null {
 	return match ? match[0].toUpperCase() : null;
 }
 
+/** The member with the direct link to its file at its office, when one exists. A new object: the cached entry is not changed. */
+function withDossier(member: RepresentativeMember): RepresentativeMember & { dossier?: { office: string; url: string } } {
+	const link = dossierLink(member);
+	return link?.deepLink ? { ...member, dossier: { office: link.office, url: link.url } } : member;
+}
+
 /**
  * The get_family answer.
  *
@@ -69,6 +76,14 @@ function officeOfRepresentative(member: RepresentativeMember): string | null {
  * was before the bounded default, every member and every row. Both carry
  * `countries` (members per office, the whole family) and the totals, so a
  * reader of one page knows the size of the family and where it is.
+ *
+ * Dossier links (../dossier-links.ts) are added here, after the cache read:
+ * each member that has a direct link to its file at its office carries
+ * `dossier: { office, url }`, and `dossiers` says once per office what that
+ * page shows, gives the search page for a member without a direct link, and
+ * gives one Global Dossier link for the whole family. The phrases are per
+ * office and not per member, because a page of 100 members must stay small
+ * enough to read in a chat.
  */
 export function familyAnswer(family: FamilyResponse, options: FamilyAnswerOptions = {}) {
 	const view = options.view ?? 'summary';
@@ -81,8 +96,9 @@ export function familyAnswer(family: FamilyResponse, options: FamilyAnswerOption
 	const matchedRows = country ? allRows.filter((row) => row.country?.toUpperCase() === country) : allRows;
 	const full = view === 'full';
 	const offset = full ? 0 : (options.offset ?? 0);
-	const members = full ? matched : page(matched, limit, offset);
+	const members = (full ? matched : page(matched, limit, offset)).map(withDossier);
 	const rows = full ? matchedRows : [];
+	const global = globalDossierLink(allMembers);
 
 	const { members: _rowList, representatives, ...rest } = family;
 	return {
@@ -97,6 +113,15 @@ export function familyAnswer(family: FamilyResponse, options: FamilyAnswerOption
 		offset,
 		recordsTotal: matchedRows.length,
 		recordsReturned: rows.length,
+		dossiers: {
+			note:
+				DOSSIER_NOTE +
+				' A member with `dossier` has a direct link to its file; `offices` says what that page shows. ' +
+				'A member without `dossier` has no direct link: use `offices[<office>].searchUrl`, or `global`. ' +
+				'An office that is not in `offices` has no link here.',
+			offices: dossierOffices(Object.keys(countBy(members, officeOfRepresentative))),
+			...(global ? { global } : {}),
+		},
 		...(offset + members.length < matched.length
 			? {
 					next:

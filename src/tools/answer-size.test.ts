@@ -116,6 +116,25 @@ describe('familyAnswer', () => {
 		expect(answer).not.toHaveProperty('next');
 	});
 
+	it('adds the dossier links and a page of 100 members stays small enough to read in a chat', () => {
+		// Every second member is an EP application with a direct Register link (8-digit application number).
+		const source = family(391);
+		source.representatives.members.forEach((m, i) => {
+			if (i % 2 === 1) m.application = `EP${10000000 + i} (A)`;
+		});
+		const answer = familyAnswer(source, { view: 'summary', limit: FAMILY_DEFAULT_LIMIT, offset: 0 });
+		const members = answer.representatives?.members as Array<{ application: string; dossier?: { office: string; url: string } }>;
+		expect(members.filter((m) => m.dossier)).toHaveLength(50);
+		expect(members[1].dossier).toEqual({
+			office: 'EP',
+			url: 'https://register.epo.org/application?number=EP10000001&lng=en&tab=doclist',
+		});
+		expect(members[0]).not.toHaveProperty('dossier');
+		expect(Object.keys(answer.dossiers.offices).sort()).toEqual(['EP', 'US']);
+		expect(answer.dossiers.global?.url).toBe('https://globaldossier.uspto.gov/result/publication/EP/1000001/1');
+		expect(bytes(answer)).toBeLessThan(CHAT_BUDGET);
+	});
+
 	it('does not change the family it was given (the value can be the cached entry)', () => {
 		const source = family(5);
 		const before = JSON.stringify(source);
