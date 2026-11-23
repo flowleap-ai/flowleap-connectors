@@ -18,8 +18,9 @@ const MAX_PREGRANT_YEAR = 2099;
 export interface ParsedNumber {
 	country: string;
 	/**
-	 * Letter prefix on the serial, e.g. 'D' from `USD1146627`, or '' when the
-	 * serial is bare. See SERIAL_PREFIXES.
+	 * Letter prefix on the serial, e.g. 'D' from `USD1146627` or 'H' from
+	 * `JPH11101709`, or '' when the serial is bare. See
+	 * SERIAL_PREFIXES_BY_COUNTRY.
 	 */
 	serialPrefix: string;
 	/**
@@ -39,10 +40,11 @@ export interface ParsedNumber {
 }
 
 /**
- * Letter prefixes that sit between the country code and the serial. Each names
- * a US publication series with its OWN numbering sequence, so the prefix is
- * part of the number, not decoration: US D1,146,627 (design) and US 1,146,627
- * (utility) are two unrelated patents.
+ * Letter prefixes that sit between the country code and the serial. The prefix
+ * is part of the number, not decoration.
+ *
+ * US: each names a publication series with its OWN numbering sequence:
+ * US D1,146,627 (design) and US 1,146,627 (utility) are two unrelated patents.
  *
  *   D  design            (kind S)     PP  plant                (kind P)
  *   RE reissue           (kind E)     RX  reissue of an X-patent
@@ -50,18 +52,25 @@ export interface ParsedNumber {
  *   T  defensive publication (kind I)  AI  additional improvement
  *   X  pre-1836 X-patent
  *
- * Matched longest-first so `PP`/`RE`/`RX`/`AI` win over the single letters.
+ * JP: the era year of a number from before 2000 — S Showa, H Heisei, T Taisho
+ * (JPH11101709 is Heisei 11). OPS and PATSTAT both keep the letter in the
+ * number: the OPS search pn=JPH11101709 answers docId JPH11101709.A, tls211
+ * stores publn_nr 'H11101709', and JP11101709A without it is not found.
  *
- * US ONLY, enforced in the parse. The same letters lead other offices' numbering
- * with an unrelated meaning — `JPH11123456` is Heisei year 11, not a statutory
- * invention registration — so a country-blind prefix would split those wrongly
- * and, worse, silently reroute them in the graph resolver. Non-US era prefixes
- * are out of scope here and stay unparseable, as they were before this support.
+ * PER OFFICE, enforced in the parse. The same letter means different things at
+ * different offices (US H is a statutory invention registration, JP H is the
+ * Heisei era), so a letter is read only on the office that uses it; anywhere
+ * else the number stays unparseable — a wrong split is worse than no parse.
  */
-const SERIAL_PREFIXES = ['PP', 'RE', 'RX', 'AI', 'D', 'H', 'T', 'X'] as const;
+const SERIAL_PREFIXES_BY_COUNTRY: Readonly<Record<string, readonly string[]>> = {
+	US: ['PP', 'RE', 'RX', 'AI', 'D', 'H', 'T', 'X'],
+	JP: ['S', 'H', 'T'],
+};
 
-/** The only country whose serials carry a SERIAL_PREFIXES letter prefix. */
-const SERIAL_PREFIX_COUNTRY = 'US';
+/** Every prefix letter, longest first so `PP`/`RE`/`RX`/`AI` win over the single letters. */
+const SERIAL_PREFIXES = [...new Set(Object.values(SERIAL_PREFIXES_BY_COUNTRY).flat())].sort(
+	(a, b) => b.length - a.length
+);
 
 const PUBLICATION_NUMBER_RE = new RegExp(
 	`^([A-Z]{2})(${SERIAL_PREFIXES.join('|')})?(\\d+)([A-Z]\\d?)?$`,
@@ -90,10 +99,8 @@ export function parsePublicationNumber(raw: string): ParsedNumber | null {
 	}
 	const country = match[1];
 	const serialPrefix = match[2] ?? '';
-	// See SERIAL_PREFIXES: these series are US-only. Another office's number
-	// that happens to start with the same letter is not one of them, and a
-	// wrong split is worse than no parse.
-	if (serialPrefix && country !== SERIAL_PREFIX_COUNTRY) {
+	// See SERIAL_PREFIXES_BY_COUNTRY: a letter is read only on its own office.
+	if (serialPrefix && !SERIAL_PREFIXES_BY_COUNTRY[country]?.includes(serialPrefix)) {
 		return null;
 	}
 	const digits = match[3];

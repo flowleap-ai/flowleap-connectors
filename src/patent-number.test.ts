@@ -94,19 +94,37 @@ describe('parsePublicationNumber — letter-prefixed US series', () => {
 		expect(parsePublicationNumber('')).toBeNull();
 	});
 
-	it('reads a serial prefix on US numbers ONLY', () => {
-		// These are US publication series. The same letters lead other offices'
-		// numbering with a different meaning — JPH11123456 is Heisei year 11, not
-		// a statutory invention registration — so a country-blind prefix would
-		// mis-split them. They stay unparseable, exactly as before this series
-		// support landed: the graph resolver then falls back to its applicant
-		// text search instead of hunting a publn_nr that does not exist.
-		expect(parsePublicationNumber('JPH11123456A')).toBeNull();
-		expect(parsePublicationNumber('JPH07123456')).toBeNull();
+	it('reads each serial prefix only on the office that uses it', () => {
+		// The same letter means different things at different offices: US H is
+		// a statutory invention registration, JP H is the Heisei era. Each
+		// office has its own list, and a letter outside it stays unparseable.
 		expect(parsePublicationNumber('WOX123')).toBeNull();
 		expect(parsePublicationNumber('EPD1146627')).toBeNull();
+		expect(parsePublicationNumber('EPH1146627')).toBeNull();
+		expect(parsePublicationNumber('JPD1146627')).toBeNull(); // D is a US series only
+		expect(parsePublicationNumber('USS1146627')).toBeNull(); // S is a JP era only
 		// The US ones are untouched.
 		expect(parsePublicationNumber('USD1146627S')).toMatchObject({ serialPrefix: 'D' });
+		expect(parsePublicationNumber('USH2000H')).toMatchObject({ country: 'US', serialPrefix: 'H', serial: 'H2000' });
+	});
+
+	it('reads a JP era year (Showa S, Heisei H, Taisho T) as part of the serial', () => {
+		// OPS and PATSTAT both keep the era letter in the number: the OPS search
+		// pn=JPH11101709 answers docId JPH11101709.A, and tls211 stores
+		// publn_nr 'H11101709'. JP11101709A without the letter is not found.
+		for (const raw of ['JPH11101709', 'JPH11101709A', 'JPH11101709.A', 'JP H11-101709 A', 'jph11101709a']) {
+			expect(parsePublicationNumber(raw)).toMatchObject({
+				country: 'JP',
+				serialPrefix: 'H',
+				digits: '11101709',
+				serial: 'H11101709',
+			});
+		}
+		expect(parsePublicationNumber('JPH11101709A')).toMatchObject({ kind: 'A', kindLetter: 'A' });
+		expect(parsePublicationNumber('JPS6312345B2')).toMatchObject({ serialPrefix: 'S', serial: 'S6312345', kind: 'B2' });
+		expect(parsePublicationNumber('JPT15001234A')).toMatchObject({ serialPrefix: 'T', serial: 'T15001234' });
+		// A JP number without an era letter parses as before.
+		expect(parsePublicationNumber('JP2016528890A')).toMatchObject({ serialPrefix: '', serial: '2016528890' });
 	});
 
 	it('gives a prefixed US number NO full-text key, rather than the utility patent it shares digits with', () => {
