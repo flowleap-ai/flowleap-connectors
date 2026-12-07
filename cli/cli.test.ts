@@ -114,6 +114,36 @@ describe('the test CLI', () => {
 			expect(record.applicants[0].name).toContain('DENSO');
 		});
 
+		it('reads the record of a European file', async () => {
+			const run = await cli(['dpma', 'record', 'E247834666', '--mock']);
+			expect(run.code).toBe(0);
+			const record = JSON.parse(run.stdout);
+			expect(record.applicationNumber).toBe('24783466.6');
+			expect(record.regionalPublications).toContainEqual(expect.objectContaining({ country: 'EP', number: '4780303' }));
+		});
+
+		it('reads the record of a PCT file', async () => {
+			const run = await cli(['dpma', 'record', 'CN2019089592', '--mock']);
+			expect(run.code).toBe(0);
+			const record = JSON.parse(run.stdout);
+			expect(record.applicationNumber).toBe('PCT/CN2019/089592');
+		});
+
+		it('finds the EP file and the PCT file by publication number', async () => {
+			const ep = await cli(['dpma', 'search', 'PN=EP4780303A1', '--mock']);
+			expect(ep.code).toBe(0);
+			expect(JSON.parse(ep.stdout).hits[0].leadingRegisteredNumber).toBe('E247834666');
+			const pct = await cli(['dpma', 'search', 'PN=WO2020001234A1', '--mock']);
+			expect(pct.code).toBe(0);
+			expect(JSON.parse(pct.stdout).hits[0].numberClass).toEqual({ system: 'PCT', country: 'WO', receivingOffice: 'CN' });
+		});
+
+		it('reports a value that the DPMA refused as bad input', async () => {
+			const run = await cli(['dpma', 'search', 'PN=E247834666', '--mock']);
+			expect(run.code).toBe(1);
+			expect(run.stderr).toContain('bad_input');
+		});
+
 		it('reports a file with no recorded answer as a failure with exit 1', async () => {
 			const run = await cli(['dpma', 'record', '999999999', '--mock']);
 			expect(run.code).toBe(1);
