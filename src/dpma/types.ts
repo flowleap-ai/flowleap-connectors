@@ -30,6 +30,11 @@ export type DpmaFailureKind =
 	| 'not_available'
 	/** The DPMA answered with an HTTP failure or did not answer. */
 	| 'upstream'
+	/**
+	 * The DPMA refused the call because there were too many calls (HTTP 429).
+	 * Wait and try again: `retryAfterSeconds` says how long, when the DPMA says it.
+	 */
+	| 'rate_limited'
 	/** The answer does not have the fields of the DPMA schema. */
 	| 'malformed';
 
@@ -38,6 +43,8 @@ export interface DpmaFailure {
 	readonly message: string;
 	/** The HTTP status of the DPMA answer, when there was one. */
 	readonly status?: number;
+	/** For `rate_limited`: the seconds to wait, from the `Retry-After` header. Absent when the DPMA names no wait. */
+	readonly retryAfterSeconds?: number;
 }
 
 export type DpmaResult<T> = { readonly ok: true; readonly data: T } | { readonly ok: false; readonly error: DpmaFailure };

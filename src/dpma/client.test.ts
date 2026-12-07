@@ -129,6 +129,37 @@ describe('the DPMA client', () => {
 		expect(await createConnectors(offline.host).dpma.getVersion()).toMatchObject({ ok: false, error: { kind: 'upstream' } });
 	});
 
+	describe('a refusal for too many calls (HTTP 429)', () => {
+		const tooMany = (headers: Record<string, string> = {}, now?: number) => {
+			const fetch = vi.fn(async () => new Response('Too Many Requests', { status: 429, headers }));
+			return createConnectors(createFakeHost({ fetch, now, credentials: { dpma: hostCredentials<'dpma'>({ username: 'testuser', password: 'testuser' }) } })).dpma;
+		};
+
+		it('is rate_limited, with the wait in seconds that the DPMA asks for', async () => {
+			expect(await tooMany({ 'Retry-After': '30' }).getVersion()).toEqual({
+				ok: false,
+				error: { kind: 'rate_limited', message: 'DPMA refused the call: too many calls (HTTP 429). Try again in 30 seconds.', status: 429, retryAfterSeconds: 30 },
+			});
+		});
+
+		it('reads a Retry-After date as seconds from now', async () => {
+			const now = Date.parse('2026-12-07T10:00:00Z');
+			const result = await tooMany({ 'Retry-After': 'Mon, 07 Dec 2026 10:02:00 GMT' }, now).searchRegister('TI=Motor');
+			expect(result).toMatchObject({ ok: false, error: { kind: 'rate_limited', retryAfterSeconds: 120 } });
+		});
+
+		it('has no wait when the DPMA names none', async () => {
+			const result = await tooMany().getRegisterInfo('100273602');
+			expect(result).toEqual({ ok: false, error: { kind: 'rate_limited', message: 'DPMA refused the call: too many calls (HTTP 429).', status: 429 } });
+		});
+
+		it('is the same for a download, buffered or streamed', async () => {
+			const dpma = tooMany({ 'Retry-After': '5' });
+			expect(await dpma.getRegisterExtract('2026-11-16', 'daily')).toMatchObject({ ok: false, error: { kind: 'rate_limited', retryAfterSeconds: 5 } });
+			expect(await dpma.streamWeeklyDownload('patentSpecificationsXml', 2026, 46)).toMatchObject({ ok: false, error: { kind: 'rate_limited', retryAfterSeconds: 5 } });
+		});
+	});
+
 	it('sends nothing for a caller that is gone', async () => {
 		const { host, fetch } = linked(() => new Response(fixture('version.txt')));
 		host.callerSignal = AbortSignal.abort();

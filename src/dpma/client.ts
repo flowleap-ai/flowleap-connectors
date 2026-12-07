@@ -20,6 +20,7 @@
 import { throwIfClientGone, withClientAbort } from '../client-abort.js';
 import type { ConnectorContext } from '../context.js';
 import { ClientGoneError } from '../errors.js';
+import { parseRetryAfter } from '../fetch-with-retry.js';
 import type { CredentialLookup } from '../host.js';
 import { isDpmaRegisteredNumber, parseDpmaPublicationNumber } from './numbers.js';
 import { formatDpmaPublicationWeek, isDpmaExtractPeriod } from './period.js';
@@ -131,11 +132,21 @@ async function readBody<T>(ctx: ConnectorContext, sent: Sent, read: (response: R
 async function textOf(ctx: ConnectorContext, answer: Sent): Promise<DpmaResult<string>> {
 	const body = await readBody(ctx, answer, (response) => response.text());
 	if (!body.ok) return body;
-	return answer.response.ok ? body : fail(await failureOf(answer.response.status, body.data));
+	return answer.response.ok ? body : fail(await failureOf(ctx, answer.response, body.data));
 }
 
-/** The failure of an answer that is not usable: the failure the body names, else the HTTP status. */
-async function failureOf(status: number, body: string): Promise<DpmaFailure> {
+/**
+ * The failure of an answer that is not usable. A 429 is `rate_limited`
+ * whatever the body says, so that a caller knows it can wait and try again.
+ * Else it is the failure the body names, else the HTTP status.
+ */
+async function failureOf(ctx: ConnectorContext, response: Response, body: string): Promise<DpmaFailure> {
+	const { status } = response;
+	if (status === 429) {
+		const retryAfterSeconds = parseRetryAfter(response.headers, ctx.host.now());
+		const wait = retryAfterSeconds === undefined ? '' : ` Try again in ${retryAfterSeconds} seconds.`;
+		return { kind: 'rate_limited', message: `DPMA refused the call: too many calls (HTTP 429).${wait}`, status, ...(retryAfterSeconds === undefined ? {} : { retryAfterSeconds }) };
+	}
 	const named = await parseDpmaFailure(body);
 	if (named) return { ...named, status };
 	if (status === 401 || status === 403) return { kind: 'auth', message: `DPMA refused the login (HTTP ${status})`, status };
