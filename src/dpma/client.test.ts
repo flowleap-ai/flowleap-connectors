@@ -135,4 +135,62 @@ describe('the DPMA client', () => {
 		await expect(createConnectors(host).dpma.getVersion()).rejects.toBeInstanceOf(ClientGoneError);
 		expect(fetch).not.toHaveBeenCalled();
 	});
+
+	describe('the lookup by publication number', () => {
+		function router(search: string, info: string) {
+			return linked((url) => new Response(fixture(url.includes('/search/') ? search : info)));
+		}
+
+		it('runs one search and one fetch of the file number of the hit', async () => {
+			const { host, fetch } = router('patent_search_ep.xml', 'patent_info_ep_application.xml');
+			const result = await createConnectors(host).dpma.getRegisterInfoByPublicationNumber(' ep 4780303 a1 ');
+			expect(result).toMatchObject({ ok: true, data: { applicationNumber: '24783466.6', applicationReferences: [{ country: 'EP', number: '24783466.6', date: '2024-09-17' }, { country: 'WO' }] } });
+			expect(fetch.mock.calls.map(([url]) => url)).toEqual([`${BASE}/search/${encodeURIComponent('PN=EP4780303A1')}`, `${BASE}/getRegisterInfo/E247834666`]);
+		});
+
+		it('fetches a PCT file number of a hit as the register gives it', async () => {
+			const { host, fetch } = router('patent_search_pct.xml', 'patent_info_pct.xml');
+			const result = await createConnectors(host).dpma.getRegisterInfoByPublicationNumber('WO2020001234A1');
+			expect(result).toMatchObject({ ok: true, data: { applicationReferences: [{ country: 'WO', number: 'PCT/CN2019/089592' }] } });
+			expect(fetch.mock.calls[1]![0]).toBe(`${BASE}/getRegisterInfo/CN2019089592`);
+		});
+
+		it('reports a publication number that no file has', async () => {
+			const { host, fetch } = router('patent_search_empty.xml', 'patent_info.xml');
+			expect(await createConnectors(host).dpma.getRegisterInfoByPublicationNumber('DE999999999A1')).toMatchObject({ ok: false, error: { kind: 'not_available' } });
+			expect(fetch).toHaveBeenCalledTimes(1);
+		});
+
+		it('refuses a value that is not a publication number without a request', async () => {
+			const { host, fetch } = router('patent_search.xml', 'patent_info.xml');
+			for (const value of ['DENOTREAL', 'PN=DE1 ODER TI=x', '']) {
+				expect(await createConnectors(host).dpma.getRegisterInfoByPublicationNumber(value)).toMatchObject({ ok: false, error: { kind: 'bad_input' } });
+			}
+			expect(fetch).not.toHaveBeenCalled();
+		});
+
+		it('gives the failure of the fetch after one search', async () => {
+			const { host, fetch } = router('patent_search_ep.xml', 'patent_info_invalid_input.xml');
+			expect(await createConnectors(host).dpma.getRegisterInfoByPublicationNumber('EP4780303A1')).toMatchObject({ ok: false, error: { kind: 'bad_input', status: 200 } });
+			expect(fetch).toHaveBeenCalledTimes(2);
+		});
+	});
+
+	describe('lookupRegisterRecord', () => {
+		it('fetches a file number directly, in upper case', async () => {
+			for (const value of ['E247834666', 'e247834666']) {
+				const { host, fetch } = linked(() => new Response(fixture('patent_info_ep_application.xml')));
+				const result = await createConnectors(host).dpma.lookupRegisterRecord(value);
+				expect(result).toMatchObject({ ok: true, data: { title: 'SYSTEM UND VERFAHREN ZUR ANREGUNG UND DETEKTION VON FLUORESZENZINDIKATOREN' } });
+				expect(fetch.mock.calls.map(([url]) => url)).toEqual([`${BASE}/getRegisterInfo/E247834666`]);
+			}
+		});
+
+		it('resolves a publication number with one search first', async () => {
+			const { host, fetch } = linked((url) => new Response(fixture(url.includes('/search/') ? 'patent_search.xml' : 'patent_info.xml')));
+			const result = await createConnectors(host).dpma.lookupRegisterRecord('DE10027362C2');
+			expect(result).toMatchObject({ ok: true, data: { applicationNumber: '10027360.2' } });
+			expect(fetch.mock.calls.map(([url]) => url)).toEqual([`${BASE}/search/${encodeURIComponent('PN=DE10027362C2')}`, `${BASE}/getRegisterInfo/82337144`]);
+		});
+	});
 });

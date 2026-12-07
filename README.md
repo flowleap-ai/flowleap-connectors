@@ -67,10 +67,28 @@ the ODP request spacing live on the instance `createConnectors` returns.
 
 `createConnectors(host).dpma` reads public register data of DE patents and
 utility models on the host's `dpma` credential (the user name and password of
-a DPMAconnectPlus contract): `getVersion`, `searchRegister` (expert query),
-`getRegisterInfo` (one register record) and `getRegisterExtract` (a ZIP of
-the changes of a period). Each call answers `{ ok, data }` or `{ ok: false,
-error: { kind, message } }`. The service gives no letters and no due dates.
+a DPMAconnectPlus contract):
+
+- `getVersion`; `searchRegister` (expert query, a parsed hit list with the
+  counters and the IPC classes of each hit).
+- `getRegisterInfo` (one register record by its file number),
+  `getRegisterInfoByPublicationNumber` (one search, then one fetch) and
+  `lookupRegisterRecord` (a file number or a publication number).
+- `getRegisterExtract` / `streamRegisterExtract` (a ZIP of the changes of a
+  period).
+- `getWeeklyDownload` / `streamWeeklyDownload` (the ten weekly ZIP packages of
+  `DPMA_WEEKLY_PRODUCTS`, full text XML and PDF).
+- `getPublicationPdf` and `getSearchableFullText` (one publication as a PDF).
+
+Each call answers `{ ok, data }` or `{ ok: false, error: { kind, message } }`.
+A stream call answers a `ReadableStream` after the client checked the start
+of the body. The helpers `parseDpmaPublicationNumber`,
+`classifyDpmaRegisteredNumber`, `formatDpmaPublicationWeek` and
+`validateDpmaPatentQuery` (the field codes of the patent service) send no
+request. The service gives no letters. A register record gives the next fee
+and its due date (`dueDate`, `dueDateFee`) as data; FlowLeap computes no time
+limit from it. Parts of the client are ported from the MIT Go client
+patent-dev/dpma-connect-plus; see `THIRD_PARTY_NOTICES.md`.
 No tool is registered over it. The backend host answers `missing` for `dpma`:
 FlowLeap has no contract on 2026-11-16. The wire shapes come from the
 official XSD and from recorded answers of a public Go client; see
