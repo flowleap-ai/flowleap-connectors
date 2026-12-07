@@ -20,6 +20,26 @@ npm run check   # typecheck, lint, tests
 npm run build   # dist/
 ```
 
+## Test the connectors by hand
+
+`cli/` holds a small test CLI. It runs the clients and tools of this package with
+the keys of the environment. It does not ship in the package.
+
+```bash
+npm run cli -- keys                                   # which keys the environment holds
+npm run cli -- tools list                             # each office tool and the key it needs
+npm run cli -- tools run search_npl '{"query":"solid state battery","limit":2}'
+npm run cli -- dpma search 'TI=Elektrofahrzeug' --mock
+npm run cli -- dpma record 100273602 --mock
+```
+
+`--mock` answers DPMA calls from the recorded answers in `src/dpma/__fixtures__/`,
+so DPMA works with no contract. No other office has recorded answers yet.
+
+The keys: `EPO_CLIENT_ID`, `EPO_CLIENT_SECRET`, `USPTO_ODP_API_KEY`,
+`SEMANTIC_SCHOLAR_API_KEY`, `MISTRAL_API_KEY`, `DPMA_CONNECT_PLUS_USERNAME`,
+`DPMA_CONNECT_PLUS_PASSWORD`. `keys` never prints a value.
+
 Open: the type check covers the build files only. Ten type errors in test files
 came with the split (they are also in the backend); `tsc -p tsconfig.json --noEmit`
 shows them.
