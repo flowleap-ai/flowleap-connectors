@@ -30,11 +30,21 @@ npm run cli -- keys                                   # which keys the environme
 npm run cli -- tools list                             # each office tool and the key it needs
 npm run cli -- tools run search_npl '{"query":"solid state battery","limit":2}'
 npm run cli -- dpma search 'TI=Elektrofahrzeug' --mock
+npm run cli -- dpma validate 'INH=(Bosch'                # check a query, with no call
 npm run cli -- dpma record 100273602 --mock
+npm run cli -- dpma lookup EP4780303A1 --mock           # a file number or a publication number
+npm run cli -- dpma pdf DE102023000001A1 --out a.pdf    # also: dpma fulltext <id> --out <file>
+npm run cli -- dpma weekly patentSpecificationsXml 2026 45 --out week.zip
 ```
 
 `--mock` answers DPMA calls from the recorded answers in `src/dpma/__fixtures__/`,
-so DPMA works with no contract. No other office has recorded answers yet.
+so DPMA works with no contract. A call with no recorded answer gets the recorded
+"no data" answer. No other office has recorded answers yet.
+
+`dpma search` checks the query with `validateDpmaPatentQuery` first. A query
+that is not valid stops with exit 2 and the reason, and no call is sent;
+`--no-validate` sends it as it is. `dpma weekly` streams the package to the
+`--out` file, because a PDF package can be some gigabytes.
 
 The keys: `EPO_CLIENT_ID`, `EPO_CLIENT_SECRET`, `USPTO_ODP_API_KEY`,
 `SEMANTIC_SCHOLAR_API_KEY`, `MISTRAL_API_KEY`, `DPMA_CONNECT_PLUS_USERNAME`,
@@ -72,7 +82,8 @@ a DPMAconnectPlus contract):
 - `getVersion`; `searchRegister` (expert query, a parsed hit list with the
   counters and the IPC classes of each hit).
 - `getRegisterInfo` (one register record by its file number),
-  `getRegisterInfoByPublicationNumber` (one search, then one fetch) and
+  `getRegisterInfoByPublicationNumber` (one search, then the hits in order,
+  at most 5 files, until a record has the publication) and
   `lookupRegisterRecord` (a file number or a publication number).
 - `getRegisterExtract` / `streamRegisterExtract` (a ZIP of the changes of a
   period).
@@ -81,8 +92,13 @@ a DPMAconnectPlus contract):
 - `getPublicationPdf` and `getSearchableFullText` (one publication as a PDF).
 
 Each call answers `{ ok, data }` or `{ ok: false, error: { kind, message } }`.
+An HTTP 429 is `rate_limited`; a 429 and a 503 carry `retryAfterSeconds` when
+the DPMA sends `Retry-After`. The client does not retry. An XML answer that
+declares ISO-8859-1 is decoded with it.
 A stream call answers a `ReadableStream` after the client checked the start
-of the body. The helpers `parseDpmaPublicationNumber`,
+of the body (a ZIP starts with `PK\x03\x04`, or `PK\x05\x06` when it is empty).
+A stream that sends no data for 60 seconds is stopped with an error, and its
+request is aborted. The helpers `parseDpmaPublicationNumber`,
 `classifyDpmaRegisteredNumber`, `formatDpmaPublicationWeek` and
 `validateDpmaPatentQuery` (the field codes of the patent service) send no
 request. The service gives no letters. A register record gives the next fee

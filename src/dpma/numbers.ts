@@ -69,12 +69,17 @@ export function normalizeDpmaPublicationDocNumber(docNumber: string): string {
  * Split a publication number into country, number and kind code. It reads the
  * forms people write (`DE10027360A1`, `de 100 27 360 A1`, `EP4780303`,
  * `10027360`) and the forms the register writes (`000010027360`,
- * `DD000000136869A1`). Spaces do not count and letters become upper case.
+ * `DD000000136869A1`), and the WO form with a slash (`WO2020/001234A1`).
+ * Spaces do not count and letters become upper case.
  * @returns undefined when the value is not an optional two-letter country,
  * digits, and an optional kind code (one letter and an optional digit).
  */
 export function parseDpmaPublicationNumber(value: string): DpmaPublicationNumber | undefined {
-	const match = /^([A-Z]{2})?(\d+)([A-Z]\d?)?$/.exec(value.replace(/\s+/g, '').toUpperCase());
+	const compact = value.replace(/\s+/g, '').toUpperCase();
+	// The WO form with a slash: WO2020/001234A1 is WO2020001234A1 (year, then a serial number of six digits).
+	const wo = /^WO(\d{4})\/(\d{1,6})([A-Z]\d?)?$/.exec(compact);
+	if (wo) return { country: 'WO', number: `${wo[1]}${wo[2]!.padStart(6, '0')}`, ...(wo[3] ? { kind: wo[3] } : {}) };
+	const match = /^([A-Z]{2})?(\d+)([A-Z]\d?)?$/.exec(compact);
 	if (!match) return undefined;
 	const [, country, digits, kind] = match;
 	return { ...(country ? { country } : {}), number: normalizeDpmaPublicationDocNumber(digits!), ...(kind ? { kind } : {}) };

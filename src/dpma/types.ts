@@ -43,7 +43,7 @@ export interface DpmaFailure {
 	readonly message: string;
 	/** The HTTP status of the DPMA answer, when there was one. */
 	readonly status?: number;
-	/** For `rate_limited`: the seconds to wait, from the `Retry-After` header. Absent when the DPMA names no wait. */
+	/** For a 429 (`rate_limited`) or a 503: the seconds to wait, from the `Retry-After` header. Absent when the DPMA names no wait. */
 	readonly retryAfterSeconds?: number;
 }
 

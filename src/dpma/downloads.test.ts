@@ -40,7 +40,7 @@ describe('the publication week helpers', () => {
 	it('formats a year and a week as YYYYWW', () => {
 		expect(formatDpmaPublicationWeek(2024, 45)).toBe('202445');
 		expect(formatDpmaPublicationWeek(2025, 1)).toBe('202501');
-		expect(formatDpmaPublicationWeek(800, 53)).toBe('080053');
+		expect(formatDpmaPublicationWeek(804, 53)).toBe('080453');
 	});
 
 	it('refuses a week or a year out of range', () => {
@@ -53,6 +53,15 @@ describe('the publication week helpers', () => {
 		] as const) {
 			expect(formatDpmaPublicationWeek(year, week)).toBeUndefined();
 		}
+	});
+
+	it('gives week 53 only to a year that has 53 ISO weeks', () => {
+		expect(formatDpmaPublicationWeek(2020, 53)).toBe('202053');
+		expect(formatDpmaPublicationWeek(2026, 53)).toBe('202653');
+		expect(formatDpmaPublicationWeek(2015, 53)).toBe('201553');
+		for (const year of [2025, 2024, 2021, 800]) expect(formatDpmaPublicationWeek(year, 53)).toBeUndefined();
+		expect(parseDpmaPublicationWeek('202653')).toEqual({ year: 2026, week: 53 });
+		expect(parseDpmaPublicationWeek('202553')).toBeUndefined();
 	});
 
 	it('parses YYYYWW', () => {
@@ -108,6 +117,23 @@ describe('the weekly downloads', () => {
 	it('reports a body that is not a ZIP as malformed', async () => {
 		const { host } = linked(() => new Response('maintenance'));
 		expect(await createConnectors(host).dpma.getWeeklyDownload('utilityModelsPdf', 2024, 5)).toMatchObject({ ok: false, error: { kind: 'malformed' } });
+	});
+
+	it('needs the four bytes of a ZIP signature, not only PK', async () => {
+		const empty = new Uint8Array(22);
+		empty.set([0x50, 0x4b, 0x05, 0x06]);
+		for (const [body, ok] of [
+			[new Uint8Array([0x50, 0x4b]), false],
+			[new TextEncoder().encode('PK is not a ZIP'), false],
+			[new Uint8Array([0x50, 0x4b, 0x07, 0x08, 0, 0]), false],
+			[empty, true],
+			[ZIP, true],
+		] as const) {
+			const { host } = linked(() => new Response(body));
+			const { dpma } = createConnectors(host);
+			expect((await dpma.getWeeklyDownload('utilityModelsXml', 2024, 5)).ok).toBe(ok);
+			expect((await dpma.streamWeeklyDownload('utilityModelsXml', 2024, 5)).ok).toBe(ok);
+		}
 	});
 
 	it('streams a download: it answers after the first chunk and gives every byte', async () => {
@@ -207,6 +233,78 @@ describe('the time limit', () => {
 			const pending = createConnectors(host).dpma.getWeeklyDownload('utilityModelsPdf', 2024, 5);
 			await vi.advanceTimersByTimeAsync(10 * 60_000);
 			expect(await pending).toMatchObject({ ok: false, error: { kind: 'upstream', status: 200 } });
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	/** A ZIP body: a 2 KB head, then it stalls until the request is aborted. */
+	function slowZip(signal: AbortSignal | null | undefined): ReadableStream<Uint8Array> {
+		const head = new Uint8Array(2048);
+		head.set(ZIP);
+		return new ReadableStream<Uint8Array>({
+			start(controller) {
+				controller.enqueue(head);
+				signal?.addEventListener('abort', () => controller.error(new DOMException('The operation was aborted.', 'AbortError')));
+			},
+		});
+	}
+
+	it('stops a stream that sends nothing for a minute, and aborts the request', async () => {
+		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+		try {
+			let signal: AbortSignal | null | undefined;
+			const fetch = vi.fn(async (_input: string | URL, init?: RequestInit) => {
+				signal = init?.signal;
+				return new Response(slowZip(init?.signal));
+			});
+			const host = createFakeHost({ fetch, credentials: { dpma: hostCredentials<'dpma'>({ username: 'testuser', password: 'testuser' }) } });
+			const answer = await createConnectors(host).dpma.streamWeeklyDownload('utilityModelsPdf', 2024, 5);
+			if (!answer.ok) throw new Error(answer.error.message);
+			const read = bytesOf(answer.data).then(
+				() => 'ended',
+				(error: unknown) => (error instanceof Error ? error.message : String(error)),
+			);
+			await vi.advanceTimersByTimeAsync(60_000);
+			expect(await read).toMatch(/DPMA sent no data for 60 seconds/);
+			expect(signal?.aborted).toBe(true);
+			expect(vi.getTimerCount()).toBe(0);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('does not stop a stream that is slow but keeps sending', async () => {
+		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+		try {
+			// A 2 KB head, then one 512-byte chunk each 40 seconds, then the end.
+			const head = new Uint8Array(2048);
+			head.set(ZIP);
+			const fetch = vi.fn(async () => {
+				let sent = 0;
+				return new Response(
+					new ReadableStream<Uint8Array>({
+						start(controller) {
+							controller.enqueue(head);
+						},
+						pull(controller) {
+							return new Promise<void>((resolve) => {
+								setTimeout(() => {
+									if (sent++ === 3) controller.close();
+									else controller.enqueue(new Uint8Array(512));
+									resolve();
+								}, 40_000);
+							});
+						},
+					}),
+				);
+			});
+			const host = createFakeHost({ fetch, credentials: { dpma: hostCredentials<'dpma'>({ username: 'testuser', password: 'testuser' }) } });
+			const answer = await createConnectors(host).dpma.streamWeeklyDownload('utilityModelsPdf', 2024, 5);
+			if (!answer.ok) throw new Error(answer.error.message);
+			const read = bytesOf(answer.data);
+			await vi.advanceTimersByTimeAsync(200_000);
+			expect((await read).length).toBe(2048 + 3 * 512);
 		} finally {
 			vi.useRealTimers();
 		}

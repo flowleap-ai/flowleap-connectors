@@ -58,6 +58,19 @@ describe('the DPMA client', () => {
 		expect(fetch.mock.calls[0]![0]).toBe(`${BASE}/search/${encodeURIComponent('INH=Müller & Söhne/GmbH UND AT>=01.01.2020')}`);
 	});
 
+	it('decodes an XML answer that declares ISO-8859-1 with that encoding', async () => {
+		const xml = `<?xml version="1.0" encoding="ISO-8859-1"?><PatentHitList HitCount="1"><PatentHitListRecord><leading-registered-number>100273602</leading-registered-number><invention-title>Lüftungsgerät für Häuser</invention-title><applicants><applicant>Müller GmbH</applicant></applicants></PatentHitListRecord></PatentHitList>`;
+		const { host } = linked(() => new Response(new Uint8Array(Buffer.from(xml, 'latin1'))));
+		const result = await createConnectors(host).dpma.searchRegister('TI=Lüftung');
+		expect(result).toMatchObject({ ok: true, data: { hits: [{ title: 'Lüftungsgerät für Häuser', applicants: ['Müller GmbH'] }] } });
+	});
+
+	it('still reads a UTF-8 answer as UTF-8', async () => {
+		const xml = `<?xml version='1.0' encoding='utf-8'?><PatentHitList HitCount="1"><PatentHitListRecord><leading-registered-number>100273602</leading-registered-number><invention-title>Lüftungsgerät</invention-title></PatentHitListRecord></PatentHitList>`;
+		const { host } = linked(() => new Response(xml));
+		expect(await createConnectors(host).dpma.searchRegister('TI=Lüftung')).toMatchObject({ ok: true, data: { hits: [{ title: 'Lüftungsgerät' }] } });
+	});
+
 	it('refuses an empty query without a request', async () => {
 		const { host, fetch } = linked(() => new Response(''));
 		expect(await createConnectors(host).dpma.searchRegister('  ')).toMatchObject({ ok: false, error: { kind: 'bad_input' } });
@@ -110,12 +123,21 @@ describe('the DPMA client', () => {
 		expect(fetch.mock.calls[0]![0]).toBe(`${BASE}/getRegisterabzuege/2026-11-16/daily`);
 	});
 
+	it('sends a leap day', async () => {
+		const { host, fetch } = linked(() => new Response(fixture('data_not_available.xml')));
+		await createConnectors(host).dpma.getRegisterExtract('2024-02-29', 'daily');
+		expect(fetch.mock.calls[0]![0]).toBe(`${BASE}/getRegisterabzuege/2024-02-29/daily`);
+	});
+
 	it('reports an extract that is a failure answer, and refuses a bad date or period', async () => {
 		const { host, fetch } = linked(() => new Response(fixture('data_not_available.xml')));
 		const { dpma } = createConnectors(host);
 		expect(await dpma.getRegisterExtract('2026-11-16', 'weekly')).toMatchObject({ ok: false, error: { kind: 'not_available' } });
 		expect(fetch).toHaveBeenCalledTimes(1);
 		expect(await dpma.getRegisterExtract('16.11.2026', 'daily')).toMatchObject({ ok: false, error: { kind: 'bad_input' } });
+		for (const date of ['2025-02-30', '2025-02-29', '2026-04-31', '2026-13-01', '2026-00-10', '2026-01-00']) {
+			expect(await dpma.getRegisterExtract(date, 'daily')).toMatchObject({ ok: false, error: { kind: 'bad_input' } });
+		}
 		expect(await dpma.getRegisterExtract('2026-11-16', 'hourly' as never)).toMatchObject({ ok: false, error: { kind: 'bad_input' } });
 		expect(fetch).toHaveBeenCalledTimes(1);
 	});
@@ -151,6 +173,13 @@ describe('the DPMA client', () => {
 		it('has no wait when the DPMA names none', async () => {
 			const result = await tooMany().getRegisterInfo('100273602');
 			expect(result).toEqual({ ok: false, error: { kind: 'rate_limited', message: 'DPMA refused the call: too many calls (HTTP 429).', status: 429 } });
+		});
+
+		it('keeps a 503 as upstream, with the wait when the DPMA names one', async () => {
+			const fetch = vi.fn(async () => new Response('Service Unavailable', { status: 503, headers: { 'Retry-After': '120' } }));
+			const { dpma } = createConnectors(createFakeHost({ fetch, credentials: { dpma: hostCredentials<'dpma'>({ username: 'testuser', password: 'testuser' }) } }));
+			expect(await dpma.getVersion()).toEqual({ ok: false, error: { kind: 'upstream', message: 'DPMA answered HTTP 503. Try again in 120 seconds.', status: 503, retryAfterSeconds: 120 } });
+			expect(fetch).toHaveBeenCalledTimes(1);
 		});
 
 		it('is the same for a download, buffered or streamed', async () => {
@@ -200,6 +229,57 @@ describe('the DPMA client', () => {
 			expect(fetch).not.toHaveBeenCalled();
 		});
 
+		/** A hit list with these leading file numbers. */
+		function hitList(numbers: readonly string[], limited = false): string {
+			const records = numbers.map((number) => `<PatentHitListRecord><leading-registered-number>${number}</leading-registered-number></PatentHitListRecord>`).join('');
+			return `<?xml version='1.0' encoding='utf-8'?><PatentHitList HitCount="${numbers.length}"${limited ? ' maxHitsReached="true"' : ''}>${records}</PatentHitList>`;
+		}
+
+		/** A DPMA that answers the search with `search` and each file number with its record. */
+		function files(search: string, records: Readonly<Record<string, string>>, fallback = 'patent_info_dd.xml') {
+			return linked((url) => {
+				if (url.includes('/search/')) return new Response(search);
+				const number = url.slice(url.lastIndexOf('/') + 1);
+				return new Response(fixture(records[number] ?? fallback));
+			});
+		}
+
+		it('takes the third of four hits when only the third has the publication', async () => {
+			const { host, fetch } = files(fixture('patent_search.xml'), { '83084088': 'patent_info.xml' });
+			const result = await createConnectors(host).dpma.getRegisterInfoByPublicationNumber('DE10027360');
+			expect(result).toMatchObject({ ok: true, data: { applicationNumber: '10027360.2' } });
+			expect(fetch.mock.calls.slice(1).map(([url]) => url)).toEqual(['82337144', '83032274', '83084088'].map((number) => `${BASE}/getRegisterInfo/${number}`));
+		});
+
+		it('matches a request with no kind code to any kind', async () => {
+			const { host } = files(fixture('patent_search_limited.xml'), {});
+			const result = await createConnectors(host).dpma.getRegisterInfoByPublicationNumber('DD136869');
+			expect(result).toMatchObject({ ok: true, data: { publications: [{ kind: 'A1' }, { kind: 'B1' }] } });
+		});
+
+		it('refuses a hit that has another kind code', async () => {
+			const { host } = files(hitList(['DD136869']), {});
+			const result = await createConnectors(host).dpma.getRegisterInfoByPublicationNumber('DD136869C5');
+			expect(result).toMatchObject({ ok: false, error: { kind: 'not_available' } });
+		});
+
+		it('reports not_available, with the number, when no hit has the publication', async () => {
+			const { host, fetch } = files(fixture('patent_search.xml'), {});
+			const result = await createConnectors(host).dpma.getRegisterInfoByPublicationNumber('de 100 27 360 a1');
+			expect(result).toMatchObject({ ok: false, error: { kind: 'not_available' } });
+			if (!result.ok) expect(result.error.message).toContain('DE10027360A1');
+			expect(fetch).toHaveBeenCalledTimes(5);
+		});
+
+		it('reads at most five distinct files, and says when the list was cut', async () => {
+			const numbers = ['10000001', '10000001', '10000002', '10000003', '10000004', '10000005', '10000006', '10000007'];
+			const { host, fetch } = files(hitList(numbers, true), { '10000007': 'patent_info.xml' });
+			const result = await createConnectors(host).dpma.getRegisterInfoByPublicationNumber('DE10027360A1');
+			expect(result).toMatchObject({ ok: false, error: { kind: 'not_available' } });
+			if (!result.ok) expect(result.error.message).toMatch(/5 files/);
+			expect(fetch.mock.calls.slice(1).map(([url]) => String(url).slice(-8))).toEqual(['10000001', '10000002', '10000003', '10000004', '10000005']);
+		});
+
 		it('gives the failure of the fetch after one search', async () => {
 			const { host, fetch } = router('patent_search_ep.xml', 'patent_info_invalid_input.xml');
 			expect(await createConnectors(host).dpma.getRegisterInfoByPublicationNumber('EP4780303A1')).toMatchObject({ ok: false, error: { kind: 'bad_input', status: 200 } });
@@ -219,9 +299,15 @@ describe('the DPMA client', () => {
 
 		it('resolves a publication number with one search first', async () => {
 			const { host, fetch } = linked((url) => new Response(fixture(url.includes('/search/') ? 'patent_search.xml' : 'patent_info.xml')));
-			const result = await createConnectors(host).dpma.lookupRegisterRecord('DE10027362C2');
+			const result = await createConnectors(host).dpma.lookupRegisterRecord('DE10027360A1');
 			expect(result).toMatchObject({ ok: true, data: { applicationNumber: '10027360.2' } });
-			expect(fetch.mock.calls.map(([url]) => url)).toEqual([`${BASE}/search/${encodeURIComponent('PN=DE10027362C2')}`, `${BASE}/getRegisterInfo/82337144`]);
+			expect(fetch.mock.calls.map(([url]) => url)).toEqual([`${BASE}/search/${encodeURIComponent('PN=DE10027360A1')}`, `${BASE}/getRegisterInfo/82337144`]);
+		});
+
+		it('does not give the record of another publication (the break test)', async () => {
+			const { host } = linked((url) => new Response(fixture(url.includes('/search/') ? 'patent_search.xml' : 'patent_info.xml')));
+			const result = await createConnectors(host).dpma.lookupRegisterRecord('DE10027362C2');
+			expect(result).toMatchObject({ ok: false, error: { kind: 'not_available' } });
 		});
 	});
 });

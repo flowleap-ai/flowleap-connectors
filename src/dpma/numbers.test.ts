@@ -86,6 +86,15 @@ describe('parseDpmaPublicationNumber', () => {
 		expect(parseDpmaPublicationNumber('DE102019200907A1')).toEqual({ country: 'DE', number: '102019200907', kind: 'A1' });
 	});
 
+	it('reads the WO form with a slash', () => {
+		for (const value of ['WO2020/001234A1', 'WO 2020/001234 A1', 'wo2020/001234a1']) {
+			expect(parseDpmaPublicationNumber(value)).toEqual({ country: 'WO', number: '2020001234', kind: 'A1' });
+		}
+		expect(parseDpmaPublicationNumber('WO 2020/1234')).toEqual({ country: 'WO', number: '2020001234' });
+		expect(dpmaPublicationNumbersMatch({ country: 'WO', number: '2020001234' }, 'WO2020/001234A1')).toBe(true);
+		for (const value of ['DE2020/001234A1', 'WO20/001234', 'WO2020/1234567', 'WO2020/']) expect(parseDpmaPublicationNumber(value)).toBeUndefined();
+	});
+
 	it('refuses a value that is not a publication number', () => {
 		for (const value of ['', 'DE', 'PCT/CN2019/089592', '10 2019 003 253.5', 'DE10027360A12', 'DENOTREAL']) {
 			expect(parseDpmaPublicationNumber(value)).toBeUndefined();

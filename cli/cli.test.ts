@@ -1,3 +1,6 @@
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { runCli } from './run.js';
 
@@ -150,6 +153,58 @@ describe('the test CLI', () => {
 			expect(run.stderr).toContain('not_available');
 		});
 
+		it('refuses a query that is not valid before any call, with exit 2', async () => {
+			const run = await cli(['dpma', 'search', 'INH=(Bosch', '--mock']);
+			expect(run.code).toBe(2);
+			expect(run.stderr).toContain('unclosed parentheses');
+			expect(run.stderr).toContain('--no-validate');
+			expect(run.stdout).toBe('');
+		});
+
+		it('sends a query that is not valid with --no-validate', async () => {
+			const run = await cli(['dpma', 'search', 'INH=(Bosch', '--mock', '--no-validate']);
+			expect(run.code).toBe(0);
+			expect(JSON.parse(run.stdout).hits).toEqual([]);
+		});
+
+		it('validates a query with no call', async () => {
+			const valid = await cli(['dpma', 'validate', 'TI=Motor UND INH="Siemens AG"']);
+			expect(valid.code).toBe(0);
+			expect(valid.stdout).toContain('TI, INH');
+			const invalid = await cli(['dpma', 'validate', 'MARKE=test']);
+			expect(invalid.code).toBe(1);
+			expect(invalid.stderr).toContain('unknown field');
+		});
+
+		it('looks up a record by publication number or by file number', async () => {
+			const ep = await cli(['dpma', 'lookup', 'EP4780303A1', '--mock']);
+			expect(ep.code).toBe(0);
+			expect(JSON.parse(ep.stdout).applicationNumber).toBe('24783466.6');
+			const pct = await cli(['dpma', 'lookup', 'WO 2020/001234 A1', '--mock']);
+			expect(pct.code).toBe(0);
+			expect(JSON.parse(pct.stdout).applicationNumber).toBe('PCT/CN2019/089592');
+			const file = await cli(['dpma', 'lookup', 'e247834666', '--mock']);
+			expect(file.code).toBe(0);
+			expect(JSON.parse(file.stdout).applicationNumber).toBe('24783466.6');
+		});
+
+		it('answers the calls with no recorded answer with the recorded "no data" answer', async () => {
+			for (const args of [
+				['pdf', 'DE102023000001A1'],
+				['fulltext', 'DE102023000001A1'],
+				['weekly', 'patentSpecificationsXml', '2026', '45'],
+			]) {
+				const run = await cli(['dpma', ...args, '--out', join(tmpdir(), 'flowleap-cli-never-written'), '--mock']);
+				expect(run.code).toBe(1);
+				expect(run.stderr).toContain('not_available');
+			}
+		});
+
+		it('refuses a weekly download without --out, and a week that is not a number', async () => {
+			expect((await cli(['dpma', 'weekly', 'patentSpecificationsXml', '2026', '45', '--mock'])).code).toBe(2);
+			expect((await cli(['dpma', 'weekly', 'patentSpecificationsXml', '2026', 'x', '--out', 'f.zip', '--mock'])).code).toBe(2);
+		});
+
 		it('reports bad input before any call', async () => {
 			const run = await cli(['dpma', 'extract', 'tomorrow', 'daily', '--mock']);
 			expect(run.code).toBe(1);
@@ -162,6 +217,46 @@ describe('the test CLI', () => {
 			const run = await cli(['dpma', 'version']);
 			expect(run.code).toBe(1);
 			expect(run.stderr).toContain('DPMA_CONNECT_PLUS_USERNAME');
+		});
+
+		/** Run a DPMA command against a fake DPMA that answers `body`. */
+		async function live(args: string[], body: Uint8Array) {
+			let stdout = '';
+			let stderr = '';
+			const calls: string[] = [];
+			const code = await runCli(args, {
+				env: { DPMA_CONNECT_PLUS_USERNAME: 'u', DPMA_CONNECT_PLUS_PASSWORD: 'p' },
+				stdout: (text) => (stdout += text),
+				stderr: (text) => (stderr += text),
+				fetch: async (input) => {
+					calls.push(String(input));
+					return new Response(new Uint8Array(body));
+				},
+			});
+			return { code, stdout, stderr, calls };
+		}
+
+		it('writes a publication PDF, a searchable full text and a weekly download to --out', async () => {
+			const dir = await mkdtemp(join(tmpdir(), 'flowleap-cli-'));
+			try {
+				const pdf = new TextEncoder().encode('%PDF-1.7\n1 0 obj\n');
+				const zip = new Uint8Array([0x50, 0x4b, 0x03, 0x04, 1, 2, 3, 4]);
+				const service = 'https://dpmaconnect.dpma.de/dpmaws/rest-services/DPMAregisterPatService';
+				for (const [args, body, path] of [
+					[['pdf', 'DE 10 2023 000 001 A1'], pdf, 'getPatentpublikation_PDF/DE102023000001A1'],
+					[['fulltext', 'DE102023000001A1'], pdf, 'getRecherchierbarerVolltext/DE102023000001A1'],
+					[['weekly', 'patentSpecificationsXml', '2026', '45'], zip, 'getPatentschriften_Volltext_XML/202645'],
+				] as const) {
+					const out = join(dir, args[0]);
+					const run = await live(['dpma', ...args, '--out', out], body);
+					expect(run.code, run.stderr).toBe(0);
+					expect(run.calls).toEqual([`${service}/${path}`]);
+					expect(run.stdout).toContain(`${body.byteLength} bytes written to ${out}`);
+					expect(new Uint8Array(await readFile(out))).toEqual(body);
+				}
+			} finally {
+				await rm(dir, { recursive: true, force: true });
+			}
 		});
 
 		it('sends the call to the DPMA with the access of the environment', async () => {
