@@ -21,10 +21,11 @@
   },
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
-    "typecheck": "tsc -p tsconfig.build.json --noEmit",
+    "typecheck": "tsc -p tsconfig.build.json --noEmit && tsc -p cli/tsconfig.json",
     "test": "vitest run",
-    "lint": "eslint src/",
-    "check": "npm run typecheck && npm run lint && npm test"
+    "lint": "eslint src/ cli/",
+    "check": "npm run typecheck && npm run lint && npm test",
+    "cli": "tsx cli/main.ts"
   },
   "license": "MIT",
   "dependencies": {
@@ -35,11 +36,12 @@
     "zod": "^4.1.12"
   },
   "devDependencies": {
+    "@eslint/js": "^9.39.2",
     "@types/node": "^20.10.0",
     "@types/pngjs": "^6.0.5",
     "@types/xml2js": "^0.4.14",
-    "@eslint/js": "^9.39.2",
     "eslint": "^9.39.2",
+    "tsx": "^4.23.15",
     "typescript": "^5.3.3",
     "typescript-eslint": "^8.50.0",
     "vitest": "^4.0.16"

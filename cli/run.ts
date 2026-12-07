@@ -1,0 +1,181 @@
+/**
+ * The test CLI of @flowleap/connectors: run the office clients and tools of
+ * this package by hand, with the keys of the environment or, for DPMA, with
+ * recorded answers (`--mock`). It is a tool of this repository and does not
+ * ship in the package.
+ */
+import { writeFile } from 'node:fs/promises';
+import { z } from 'zod';
+import { createConnectors, DPMA_EXTRACT_PERIODS, officeTools, type ConnectorProvider, type DpmaExtractPeriod, type DpmaResult } from '../src/index.js';
+import { dpmaMockFetch, MOCK_CONTENT } from './dpma-mock.js';
+import { createCliHost, hasKeys, KEY_VARIABLES, type Env, type Fetch } from './host.js';
+
+export interface CliIo {
+	readonly env: Env;
+	readonly stdout: (text: string) => void;
+	readonly stderr: (text: string) => void;
+	readonly fetch: Fetch;
+}
+
+const USAGE = `Usage: npm run cli -- <command> [options]
+
+Commands:
+  keys                              Which keys the environment holds (never their values)
+  tools list                        Each office tool and the key it needs
+  tools schema <tool>               The JSON schema of the input of a tool
+  tools run <tool> '<json input>'   Run a tool and print its answer as JSON
+  dpma version                      The version of the DPMA patent service
+  dpma search '<expert query>'      An expert search, for example 'TI=Elektrofahrzeug'
+  dpma record <leading number>      The register record of one file, for example 100273602
+  dpma extract <YYYY-MM-DD> <${DPMA_EXTRACT_PERIODS.join('|')}> [--out <file.zip>]
+                                    A register extract (a ZIP of all changes of the period)
+
+Options:
+  --mock      Answer DPMA calls from the recorded answers in src/dpma/__fixtures__ (no contract needed).
+              Recorded: search ${MOCK_CONTENT.searches.join(', ')}; record ${MOCK_CONTENT.records.join(', ')}.
+  --verbose   Show the info lines of the clients.
+
+Keys (environment): ${Object.values(KEY_VARIABLES).flat().join(', ')}
+`;
+
+/** A wrong command line: exit 2. */
+class UsageError extends Error {}
+
+interface Parsed {
+	readonly words: string[];
+	readonly mock: boolean;
+	readonly verbose: boolean;
+	readonly out?: string;
+}
+
+function parse(args: readonly string[]): Parsed {
+	const words: string[] = [];
+	let mock = false;
+	let verbose = false;
+	let out: string | undefined;
+	for (let i = 0; i < args.length; i++) {
+		const arg = args[i];
+		if (arg === '--mock') mock = true;
+		else if (arg === '--verbose') verbose = true;
+		else if (arg === '--out') {
+			out = args[++i];
+			if (!out) throw new UsageError('--out needs a file name.');
+		} else if (arg === '--help' || arg === '-h') words.unshift('help');
+		else if (arg.startsWith('--')) throw new UsageError(`Unknown option ${arg}.`);
+		else words.push(arg);
+	}
+	return { words, mock, verbose, out };
+}
+
+function json(value: unknown): string {
+	return `${JSON.stringify(value, (_key, item) => (item instanceof Uint8Array ? `<${item.byteLength} bytes>` : item), 2)}\n`;
+}
+
+export async function runCli(args: readonly string[], io: CliIo): Promise<number> {
+	try {
+		return await run(parse(args), io);
+	} catch (error) {
+		if (error instanceof UsageError) {
+			io.stderr(`${error.message}\n\n${USAGE}`);
+			return 2;
+		}
+		io.stderr(`error: ${error instanceof Error ? error.message : String(error)}\n`);
+		return 1;
+	}
+}
+
+async function run(parsed: Parsed, io: CliIo): Promise<number> {
+	const [command, sub, ...rest] = parsed.words;
+	if (command === undefined) throw new UsageError('No command.');
+	if (command === 'help') {
+		io.stdout(USAGE);
+		return 0;
+	}
+	if (command === 'keys') return keys(io);
+	const host = createCliHost({
+		env: io.env,
+		fetch: parsed.mock ? dpmaMockFetch : io.fetch,
+		log: io.stderr,
+		verbose: parsed.verbose,
+		mockCredentials: parsed.mock ? { dpma: { username: 'mock', password: 'mock' } } : undefined,
+	});
+	const connectors = createConnectors(host);
+	if (command === 'tools') {
+		if (parsed.mock && sub === 'run') throw new UsageError('--mock covers only the dpma commands: no other office has recorded answers.');
+		return tools(sub, rest, io, connectors);
+	}
+	if (command === 'dpma') return dpma(sub, rest, parsed, io, connectors);
+	throw new UsageError(`Unknown command "${command}".`);
+}
+
+function keys(io: CliIo): number {
+	for (const provider of Object.keys(KEY_VARIABLES) as ConnectorProvider[]) {
+		const state = hasKeys(io.env, provider) ? 'set' : 'not set';
+		io.stdout(`${provider.padEnd(16)} ${state.padEnd(8)} ${KEY_VARIABLES[provider].join(', ')}\n`);
+	}
+	return 0;
+}
+
+async function tools(sub: string | undefined, rest: string[], io: CliIo, connectors: ReturnType<typeof createConnectors>): Promise<number> {
+	const definitions = officeTools();
+	if (sub === 'list') {
+		for (const tool of definitions) io.stdout(`${tool.name.padEnd(42)} ${tool.access ?? 'none'}\n`);
+		return 0;
+	}
+	if (sub !== 'schema' && sub !== 'run') throw new UsageError(`Unknown tools command "${sub ?? ''}".`);
+	const [name, input] = rest;
+	const tool = definitions.find((definition) => definition.name === name);
+	if (!tool) throw new UsageError(`No tool "${name ?? ''}". "tools list" shows the tools.`);
+	if (sub === 'schema') {
+		io.stdout(json(z.toJSONSchema(tool.input as z.ZodType)));
+		return 0;
+	}
+	let raw: unknown;
+	try {
+		raw = JSON.parse(input ?? '{}');
+	} catch {
+		throw new UsageError(`The input of ${name} is not JSON: ${input}`);
+	}
+	const checked = tool.input.safeParse(raw);
+	if (!checked.success) throw new UsageError(`${name} refuses the input: ${z.prettifyError(checked.error)}`);
+	const answer = await tool.handler(checked.data, { connectors });
+	io.stdout(typeof answer === 'string' ? `${answer}\n` : json(answer));
+	return 0;
+}
+
+function report<T>(result: DpmaResult<T>, io: CliIo, print: (data: T) => void): number {
+	if (result.ok) {
+		print(result.data);
+		return 0;
+	}
+	const { kind, message } = result.error;
+	const hint = kind === 'not_configured' ? ` Set ${KEY_VARIABLES.dpma.join(' and ')}, or use --mock.` : '';
+	io.stderr(`${kind}: ${message}${hint}\n`);
+	return 1;
+}
+
+async function dpma(sub: string | undefined, rest: string[], parsed: Parsed, io: CliIo, connectors: ReturnType<typeof createConnectors>): Promise<number> {
+	const { dpma: client } = connectors;
+	const needs = (count: number, shape: string) => {
+		if (rest.length !== count) throw new UsageError(`dpma ${sub} needs ${shape}.`);
+	};
+	switch (sub) {
+		case 'version':
+			needs(0, 'no argument');
+			return report(await client.getVersion(), io, (version) => io.stdout(`${version}\n`));
+		case 'search':
+			needs(1, "one expert query, for example 'TI=Elektrofahrzeug'");
+			return report(await client.searchRegister(rest[0]), io, (list) => io.stdout(json(list)));
+		case 'record':
+			needs(1, 'one leading file number');
+			return report(await client.getRegisterInfo(rest[0]), io, (record) => io.stdout(json(record)));
+		case 'extract': {
+			needs(2, 'a date and a period');
+			const result = await client.getRegisterExtract(rest[0], rest[1] as DpmaExtractPeriod);
+			if (result.ok && parsed.out) await writeFile(parsed.out, result.data);
+			return report(result, io, (bytes) => io.stdout(parsed.out ? `${bytes.byteLength} bytes written to ${parsed.out}\n` : `${bytes.byteLength} bytes (use --out <file.zip> to keep them)\n`));
+		}
+		default:
+			throw new UsageError(`Unknown dpma command "${sub ?? ''}".`);
+	}
+}
