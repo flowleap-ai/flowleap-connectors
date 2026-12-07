@@ -27,7 +27,8 @@ the keys of the environment. It does not ship in the package.
 
 ```bash
 npm run cli -- keys                                   # which keys the environment holds
-npm run cli -- tools list                             # each office tool and the key it needs
+npm run cli -- tools list                             # each tool, its set (office or dpma) and its key
+npm run cli -- tools run search_dpma_register '{"query":"TI=Elektrofahrzeug"}' --mock
 npm run cli -- tools run search_npl '{"query":"solid state battery","limit":2}'
 npm run cli -- dpma search 'TI=Elektrofahrzeug' --mock
 npm run cli -- dpma validate 'INH=(Bosch'                # check a query, with no call
@@ -105,7 +106,15 @@ request. The service gives no letters. A register record gives the next fee
 and its due date (`dueDate`, `dueDateFee`) as data; FlowLeap computes no time
 limit from it. Parts of the client are ported from the MIT Go client
 patent-dev/dpma-connect-plus; see `THIRD_PARTY_NOTICES.md`.
-No tool is registered over it. The backend host answers `missing` for `dpma`:
+`dpmaTools()` is a separate set of three tool definitions over the client:
+`search_dpma_register` (the query is checked first; one page of hits),
+`get_dpma_register_record` (a file number or a publication number; one page
+of events) and `get_dpma_search_syntax` (the field codes; no call). They are
+NOT in `officeTools()`: a DPMAconnectPlus access belongs to one firm, so only
+the MCP door of the firm app registers `dpmaTools()`. The backend and the
+agent service register `officeTools()` only. There is no tool for the PDF,
+full text, weekly or extract downloads: the mirror worker of the firm app
+calls the client for those. The backend host answers `missing` for `dpma`:
 FlowLeap has no contract on 2026-11-16. The wire shapes come from the
 official XSD and from recorded answers of a public Go client; see
 `src/dpma/__fixtures__/README.md`.
@@ -129,7 +138,7 @@ for (const tool of officeTools()) {
 
 A `ToolDefinition` carries `name`, `description`, the zod `input` (defaults
 included), the MCP `annotations`, `access` (the credential the tool spends:
-`epoOps`, `usptoOdp`, `semanticScholar`, `mistral` or `none`) and `handler(input, ctx)`.
+`epoOps`, `usptoOdp`, `semanticScholar`, `mistral`, `dpma` or `none`) and `handler(input, ctx)`.
 A handler throws `ToolError` (status, code, message, details) or one of the
 typed errors (`DataKeysRequiredError`, `ProviderKeyInvalidError`,
 `RateLimitError`); `mapProviderError(host, error)` gives the envelope. The

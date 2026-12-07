@@ -15,6 +15,7 @@ export { toolInputJsonSchema } from './definition.js';
 export { lenientBoolean, lenientNumber, booleanFromText, numberFromText } from './lenient-input.js';
 export { officeTools, patentNumberInput, usApplicationNumberInput, type OfficeToolOptions } from './office-tools.js';
 export { ocrTool } from './ocr-tool.js';
+export { dpmaTools, DPMA_SEARCH_DEFAULT_LIMIT, DPMA_EVENTS_DEFAULT_LIMIT } from './dpma-tools.js';
 export { familyAnswer, legalStatusPage, type FamilyAnswerOptions } from './answer-size.js';
 export {
 	EXAMINER_BASELINE_SHAPE_VERSION,

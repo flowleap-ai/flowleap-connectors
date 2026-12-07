@@ -56,6 +56,7 @@ const TITLE_ACRONYMS: Record<string, string> = {
 	ocr: 'OCR',
 	epo: 'EPO',
 	cpc: 'CPC',
+	dpma: 'DPMA',
 };
 
 /** Default human title from a snake_case tool name: `get_us_grant` → "Get US grant". */
