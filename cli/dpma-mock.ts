@@ -14,11 +14,25 @@ const SERVICE = `${DPMA_BASE_URL}/DPMAregisterPatService/`;
 /** The recorded searches, by query. Any other query answers the recorded empty list. */
 const SEARCHES: Readonly<Record<string, string>> = {
 	'TI=Elektrofahrzeug': 'patent_search.xml',
+	'PN=EP4780303A1': 'patent_search_ep.xml',
+	'PN=WO2020001234A1': 'patent_search_pct.xml',
+	// The DPMA refused this value: a file number is not a publication number.
+	'PN=E247834666': 'patent_search_invalid_input.xml',
 };
 
-/** The recorded register records, by leading file number. */
+/**
+ * The recorded register records, by leading file number. The file of
+ * `patent_info_invalid_input.xml` is not here: the recording does not name
+ * the value that the DPMA refused.
+ */
 const RECORDS: Readonly<Record<string, string>> = {
 	'100273602': 'patent_info.xml',
+	'1020190032535': 'patent_info_de_related_documents.xml',
+	'1120190012347': 'patent_info_de_pct_national.xml',
+	E247834666: 'patent_info_ep_application.xml',
+	E169165537: 'patent_info_ep_granted.xml',
+	CN2019089592: 'patent_info_pct.xml',
+	DD136869: 'patent_info_dd.xml',
 };
 
 /** What the mock mode can answer, for the usage text. */

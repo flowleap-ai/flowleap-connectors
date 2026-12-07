@@ -148,6 +148,27 @@ export { throwIfUserKeyRejected, isUSPTOOdpConfigured as odpLookupIsConfigured, 
 export { DPMA_BASE_URL, type DpmaCredentialLookup } from './dpma/client.js';
 export * from './dpma/types.js';
 export { parseDpmaHitList, parseDpmaRegisterRecord } from './dpma/wire.js';
+export {
+	classifyDpmaRegisteredNumber,
+	dpmaPublicationNumbersMatch,
+	isDpmaRegisteredNumber,
+	normalizeDpmaPublicationDocNumber,
+	parseDpmaPublicationNumber,
+	type DpmaPublicationNumber,
+} from './dpma/numbers.js';
+export { formatDpmaPublicationWeek, isDpmaExtractPeriod, parseDpmaPublicationWeek } from './dpma/period.js';
+export {
+	DPMA_PATENT_FIELDS,
+	dpmaPatentField,
+	isDpmaQueryOperator,
+	parseDpmaPatentQuery,
+	validateDpmaPatentQuery,
+	type DpmaFieldInput,
+	type DpmaParsedQuery,
+	type DpmaQueryField,
+	type DpmaQueryToken,
+	type DpmaQueryTokenType,
+} from './dpma/query.js';
 export { KEY_REJECTED_REASON } from './academic-search/reasons.js';
 export { ACADEMIC_RESPONSE_SHAPE_VERSION, buildArxivQuery, mergeRanked, parseArxivXML } from './academic-search/index.js';
 export type {
@@ -359,7 +380,14 @@ function dpmaClient(ctx: ConnectorContext) {
 		getVersion: dpma.getDpmaVersion,
 		searchRegister: dpma.searchDpmaRegister,
 		getRegisterInfo: dpma.getDpmaRegisterInfo,
+		getRegisterInfoByPublicationNumber: dpma.getDpmaRegisterInfoByPublicationNumber,
+		lookupRegisterRecord: dpma.lookupDpmaRegisterRecord,
 		getRegisterExtract: dpma.getDpmaRegisterExtract,
+		streamRegisterExtract: dpma.streamDpmaRegisterExtract,
+		getWeeklyDownload: dpma.getDpmaWeeklyDownload,
+		streamWeeklyDownload: dpma.streamDpmaWeeklyDownload,
+		getPublicationPdf: dpma.getDpmaPublicationPdf,
+		getSearchableFullText: dpma.getDpmaSearchableFullText,
 		resolveDpmaCredentials: dpma.resolveDpmaCredentials,
 	});
 }
