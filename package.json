@@ -21,9 +21,10 @@
   },
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.build.json --noEmit",
     "test": "vitest run",
-    "test:run": "vitest run",
-    "lint": "eslint src/"
+    "lint": "eslint src/",
+    "check": "npm run typecheck && npm run lint && npm test"
   },
   "license": "MIT",
   "dependencies": {
@@ -36,6 +37,15 @@
   "devDependencies": {
     "@types/node": "^20.10.0",
     "@types/pngjs": "^6.0.5",
-    "@types/xml2js": "^0.4.14"
+    "@types/xml2js": "^0.4.14",
+    "@eslint/js": "^9.39.2",
+    "eslint": "^9.39.2",
+    "typescript": "^5.3.3",
+    "typescript-eslint": "^8.50.0",
+    "vitest": "^4.0.16"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/flowleap-ai/flowleap-connectors.git"
   }
 }

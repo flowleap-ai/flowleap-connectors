@@ -2,8 +2,27 @@
 
 The FlowLeap patent-data office clients — EPO OPS, USPTO ODP, DPMAconnectPlus,
 OpenAlex, the academic search (Semantic Scholar, arXiv) and Mistral OCR — and the office
-tools over them, as one library with two hosts (ADR 0019): the FlowLeap
-backend and the plugin inside the harness.
+tools over them, as one library with two hosts (ADR 0019 of `flowleap-backend`):
+the FlowLeap backend and the firm app (`flowleap-firm`).
+
+This repository is the one source of the package. It was split out of
+`flowleap-backend/packages/connectors` on 2026-12-07, with its git history.
+The copy in `flowleap-harness/vendor/flowleap-connectors` is older and is not
+updated.
+
+## Develop
+
+Node 24 or later.
+
+```bash
+npm install
+npm run check   # typecheck, lint, tests
+npm run build   # dist/
+```
+
+Open: the type check covers the build files only. Ten type errors in test files
+came with the split (they are also in the backend); `tsc -p tsconfig.json --noEmit`
+shows them.
 
 ```ts
 import { createConnectors, type ConnectorHost } from '@flowleap/connectors';
