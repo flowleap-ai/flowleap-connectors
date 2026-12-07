@@ -26,9 +26,11 @@ import type { Connectors } from '../index.js';
  * arm spends the ODP key instead, and the opt-in EPO enrichment of the ODP
  * tools (`enrich[]`) spends the OPS key beside it. `mistral`: the OCR key
  * (the `ocr` tool; `read_application_document` spends it beside its ODP key).
+ * `dpma`: the DPMAconnectPlus access (user name and password) of the host;
+ * only the tools of `dpmaTools()` spend it.
  * `none`: no key at all (OpenAlex, the query grammar reference).
  */
-export type ToolAccess = 'epoOps' | 'usptoOdp' | 'semanticScholar' | 'mistral' | 'none';
+export type ToolAccess = 'epoOps' | 'usptoOdp' | 'semanticScholar' | 'mistral' | 'dpma' | 'none';
 
 /**
  * MCP tool annotations. Every FlowLeap tool is read-only, so the two hints are

@@ -14,7 +14,9 @@ import {
 	createConnectors,
 	DPMA_EXTRACT_PERIODS,
 	DPMA_WEEKLY_PRODUCTS,
+	dpmaTools,
 	officeTools,
+	ToolError,
 	parseDpmaPatentQuery,
 	validateDpmaPatentQuery,
 	type ConnectorProvider,
@@ -36,9 +38,10 @@ const USAGE = `Usage: npm run cli -- <command> [options]
 
 Commands:
   keys                              Which keys the environment holds (never their values)
-  tools list                        Each office tool and the key it needs
+  tools list                        Each tool, its set (office or dpma) and the key it needs
   tools schema <tool>               The JSON schema of the input of a tool
-  tools run <tool> '<json input>'   Run a tool and print its answer as JSON
+  tools run <tool> '<json input>'   Run a tool and print its answer as JSON.
+                                    --mock works for the dpma tools only
   dpma version                      The version of the DPMA patent service
   dpma search '<expert query>'      An expert search, for example 'TI=Elektrofahrzeug'.
                                     The query is checked first; --no-validate sends it as it is.
@@ -132,8 +135,7 @@ async function run(parsed: Parsed, io: CliIo): Promise<number> {
 	});
 	const connectors = createConnectors(host);
 	if (command === 'tools') {
-		if (parsed.mock && sub === 'run') throw new UsageError('--mock covers only the dpma commands: no other office has recorded answers.');
-		return tools(sub, rest, io, connectors);
+		return tools(sub, rest, parsed, io, connectors);
 	}
 	if (command === 'dpma') return dpma(sub, rest, parsed, io, connectors);
 	throw new UsageError(`Unknown command "${command}".`);
@@ -147,16 +149,26 @@ function keys(io: CliIo): number {
 	return 0;
 }
 
-async function tools(sub: string | undefined, rest: string[], io: CliIo, connectors: ReturnType<typeof createConnectors>): Promise<number> {
-	const definitions = officeTools();
+/** The two sets of tools: `officeTools()` (the backend and the agent service) and `dpmaTools()` (the door of the firm app). */
+function toolSets() {
+	return [
+		...officeTools().map((definition) => ({ set: 'office', definition })),
+		...dpmaTools().map((definition) => ({ set: 'dpma', definition })),
+	];
+}
+
+async function tools(sub: string | undefined, rest: string[], parsed: Parsed, io: CliIo, connectors: ReturnType<typeof createConnectors>): Promise<number> {
+	const sets = toolSets();
 	if (sub === 'list') {
-		for (const tool of definitions) io.stdout(`${tool.name.padEnd(42)} ${tool.access ?? 'none'}\n`);
+		for (const { set, definition } of sets) io.stdout(`${set.padEnd(7)} ${definition.name.padEnd(42)} ${definition.access ?? 'none'}\n`);
 		return 0;
 	}
 	if (sub !== 'schema' && sub !== 'run') throw new UsageError(`Unknown tools command "${sub ?? ''}".`);
 	const [name, input] = rest;
-	const tool = definitions.find((definition) => definition.name === name);
-	if (!tool) throw new UsageError(`No tool "${name ?? ''}". "tools list" shows the tools.`);
+	const found = sets.find(({ definition }) => definition.name === name);
+	if (!found) throw new UsageError(`No tool "${name ?? ''}". "tools list" shows the tools.`);
+	const tool = found.definition;
+	if (parsed.mock && sub === 'run' && found.set !== 'dpma') throw new UsageError('--mock covers only the dpma commands and tools: no other office has recorded answers.');
 	if (sub === 'schema') {
 		io.stdout(json(z.toJSONSchema(tool.input as z.ZodType)));
 		return 0;
@@ -169,9 +181,15 @@ async function tools(sub: string | undefined, rest: string[], io: CliIo, connect
 	}
 	const checked = tool.input.safeParse(raw);
 	if (!checked.success) throw new UsageError(`${name} refuses the input: ${z.prettifyError(checked.error)}`);
-	const answer = await tool.handler(checked.data, { connectors });
-	io.stdout(typeof answer === 'string' ? `${answer}\n` : json(answer));
-	return 0;
+	try {
+		const answer = await tool.handler(checked.data, { connectors });
+		io.stdout(typeof answer === 'string' ? `${answer}\n` : json(answer));
+		return 0;
+	} catch (error) {
+		if (!(error instanceof ToolError)) throw error;
+		io.stderr(`${error.code} (${error.status}): ${error.message}${error.details === undefined ? '' : ` ${JSON.stringify(error.details)}`}\n`);
+		return 1;
+	}
 }
 
 function report<T>(result: DpmaResult<T>, io: CliIo, print: (data: T) => void): number {

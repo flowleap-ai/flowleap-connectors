@@ -127,7 +127,13 @@ export function dpmaPatentField(code: string): DpmaQueryField | undefined {
 	return Object.hasOwn(DPMA_PATENT_FIELDS, code) ? DPMA_PATENT_FIELDS[code] : undefined;
 }
 
-const OPERATORS = new Set(['AND', 'OR', 'NOT', 'UND', 'ODER', 'NICHT']);
+/** The Boolean operators of an expert query, in English and in German. */
+export const DPMA_BOOLEAN_OPERATORS = ['AND', 'OR', 'NOT', 'UND', 'ODER', 'NICHT'] as const;
+
+/** The comparisons between a field and its value. */
+export const DPMA_COMPARISON_OPERATORS = ['=', '>=', '<=', '>', '<'] as const;
+
+const OPERATORS = new Set<string>(DPMA_BOOLEAN_OPERATORS);
 
 /** True for a Boolean operator: AND, OR, NOT, UND, ODER, NICHT, in any case. */
 export function isDpmaQueryOperator(value: string): boolean {

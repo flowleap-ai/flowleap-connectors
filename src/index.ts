@@ -158,6 +158,8 @@ export {
 } from './dpma/numbers.js';
 export { formatDpmaPublicationWeek, isDpmaExtractPeriod, parseDpmaPublicationWeek } from './dpma/period.js';
 export {
+	DPMA_BOOLEAN_OPERATORS,
+	DPMA_COMPARISON_OPERATORS,
 	DPMA_PATENT_FIELDS,
 	dpmaPatentField,
 	isDpmaQueryOperator,

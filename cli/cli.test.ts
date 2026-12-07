@@ -70,6 +70,40 @@ describe('the test CLI', () => {
 			expect(run.stdout.length).toBeGreaterThan(0);
 		});
 
+		it('lists both sets of tools, with the set name', async () => {
+			const run = await cli(['tools', 'list']);
+			expect(run.stdout).toMatch(/^office\s+search_patents\s+epoOps$/m);
+			expect(run.stdout).toMatch(/^dpma\s+search_dpma_register\s+dpma$/m);
+			expect(run.stdout).toMatch(/^dpma\s+get_dpma_search_syntax\s+none$/m);
+		});
+
+		it('prints the input schema of a DPMA tool', async () => {
+			const run = await cli(['tools', 'schema', 'get_dpma_register_record']);
+			expect(run.code).toBe(0);
+			expect(JSON.parse(run.stdout).properties.number.type).toBe('string');
+		});
+
+		it('runs the DPMA tools with the recorded answers (--mock)', async () => {
+			const search = await cli(['tools', 'run', 'search_dpma_register', '{"query":"TI=Elektrofahrzeug","limit":2}', '--mock']);
+			expect(search.code, search.stderr).toBe(0);
+			expect(JSON.parse(search.stdout)).toMatchObject({ hitsTotal: 4, hitsReturned: 2, nextOffset: 2 });
+			const record = await cli(['tools', 'run', 'get_dpma_register_record', '{"number":"EP4780303A1"}', '--mock']);
+			expect(record.code, record.stderr).toBe(0);
+			expect(JSON.parse(record.stdout).applicationNumber).toBe('24783466.6');
+			const syntax = await cli(['tools', 'run', 'get_dpma_search_syntax', '{}']);
+			expect(JSON.parse(syntax.stdout).fields).toHaveLength(80);
+		});
+
+		it('reports the error of a tool with its code and exit 1', async () => {
+			const invalid = await cli(['tools', 'run', 'search_dpma_register', '{"query":"INH=(Bosch"}', '--mock']);
+			expect(invalid.code).toBe(1);
+			expect(invalid.stderr).toContain('INVALID_INPUT (422)');
+			expect(invalid.stderr).toContain('unclosed parentheses');
+			const noAccess = await cli(['tools', 'run', 'get_dpma_register_record', '{"number":"E247834666"}']);
+			expect(noAccess.code).toBe(1);
+			expect(noAccess.stderr).toContain('data_keys_required (400)');
+		});
+
 		it('runs no tool in mock mode, because only DPMA has recorded answers', async () => {
 			const run = await cli(['tools', 'run', 'get_search_syntax', '{}', '--mock']);
 			expect(run.code).toBe(2);
