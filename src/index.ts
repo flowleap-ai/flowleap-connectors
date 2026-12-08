@@ -34,7 +34,7 @@ import * as opsAuth from './ops/auth.js';
 import * as direct from './ops/direct.js';
 import * as opsFetch from './ops/fetch.js';
 import * as throttle from './ops/throttle.js';
-import * as dpma from './dpma/client.js';
+import { createDpmaClient, type DpmaClient, type DpmaConnectors } from './dpma/client.js';
 import * as odpAuth from './uspto-odp/auth.js';
 import * as documents from './uspto-odp/documents.js';
 import * as enrichment from './uspto-odp/enrichment.js';
@@ -145,7 +145,7 @@ export { BIBLIO_CACHE_TTL_SECONDS, EPO_CACHE_TTL_SECONDS } from './ops/direct.js
 export type { GetBiblioOptions, SearchPatentsOptions, GetFigurePageOptions } from './ops/direct.js';
 export * from './uspto-odp/index.js';
 export { throwIfUserKeyRejected, isUSPTOOdpConfigured as odpLookupIsConfigured, type OdpCredentialLookup } from './uspto-odp/auth.js';
-export { DPMA_BASE_URL, type DpmaCredentialLookup } from './dpma/client.js';
+export { DPMA_BASE_URL, createDpmaClient, createDpmaConnectors, type DpmaClient, type DpmaConnectors, type DpmaCredentialLookup } from './dpma/client.js';
 export * from './dpma/types.js';
 export { parseDpmaHitList, parseDpmaRegisterRecord } from './dpma/wire.js';
 export {
@@ -372,37 +372,14 @@ function ocrClient(ctx: ConnectorContext) {
 	});
 }
 
-/**
- * DPMAconnectPlus, patents and utility models: public register data of the
- * German office on the host's `dpma` credential. The clients report no
- * `upstream_call`: no trial budget covers the DPMA.
- */
-function dpmaClient(ctx: ConnectorContext) {
-	return bindAll(ctx, {
-		getVersion: dpma.getDpmaVersion,
-		searchRegister: dpma.searchDpmaRegister,
-		getRegisterInfo: dpma.getDpmaRegisterInfo,
-		getRegisterInfoByPublicationNumber: dpma.getDpmaRegisterInfoByPublicationNumber,
-		lookupRegisterRecord: dpma.lookupDpmaRegisterRecord,
-		getRegisterExtract: dpma.getDpmaRegisterExtract,
-		streamRegisterExtract: dpma.streamDpmaRegisterExtract,
-		getWeeklyDownload: dpma.getDpmaWeeklyDownload,
-		streamWeeklyDownload: dpma.streamDpmaWeeklyDownload,
-		getPublicationPdf: dpma.getDpmaPublicationPdf,
-		getSearchableFullText: dpma.getDpmaSearchableFullText,
-		resolveDpmaCredentials: dpma.resolveDpmaCredentials,
-	});
-}
-
 export type OpsClient = ReturnType<typeof opsClient>;
-export type DpmaClient = ReturnType<typeof dpmaClient>;
 export type OdpClient = ReturnType<typeof odpClient>;
 export type AcademicClient = ReturnType<typeof academicClient>;
 export type FulltextClient = ReturnType<typeof fulltextClient>;
 export type OpenalexClient = ReturnType<typeof openalexClient>;
 export type OcrClient = ReturnType<typeof ocrClient>;
 
-export interface Connectors {
+export interface Connectors extends DpmaConnectors {
 	readonly host: ConnectorHost;
 	/** The instance context, for a caller that uses the ctx-first module functions directly. */
 	readonly context: ConnectorContext;
@@ -435,6 +412,6 @@ export function createConnectors(host: ConnectorHost): Connectors {
 		fulltext: fulltextClient(context),
 		openalex: openalexClient(context),
 		ocr: ocrClient(context),
-		dpma: dpmaClient(context),
+		dpma: createDpmaClient(context),
 	};
 }

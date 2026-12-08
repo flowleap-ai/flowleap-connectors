@@ -18,12 +18,21 @@
 
 import { z } from 'zod';
 import { ErrorCodes } from '../contract/error-codes.js';
+import type { DpmaConnectors } from '../dpma/client.js';
 import { DPMA_BOOLEAN_OPERATORS, DPMA_COMPARISON_OPERATORS, DPMA_PATENT_FIELDS, validateDpmaPatentQuery } from '../dpma/query.js';
 import type { DpmaFailure, DpmaResult } from '../dpma/types.js';
 import { ANSWER_MAX_LIMIT } from './answer-size.js';
-import type { ToolDefinition } from './definition.js';
+import type { ToolCaller, ToolDefinition } from './definition.js';
 import { lenientNumber } from './lenient-input.js';
 import { tool, ToolError } from './shared.js';
+
+export interface DpmaToolContext {
+	readonly connectors: DpmaConnectors;
+	readonly signal?: AbortSignal;
+	readonly caller?: ToolCaller;
+}
+
+export type DpmaToolDefinition<I = unknown, O = unknown> = ToolDefinition<I, O, DpmaToolContext>;
 
 /** The hits of one page of `search_dpma_register` when the caller names no limit. */
 export const DPMA_SEARCH_DEFAULT_LIMIT = 25;
@@ -81,7 +90,7 @@ const searchDpmaRegister = tool({
 		limit: pageLimit(DPMA_SEARCH_DEFAULT_LIMIT, 'hits'),
 		offset: pageOffset('hit'),
 	}),
-	handler: async ({ query, limit, offset }, ctx) => {
+	handler: async ({ query, limit, offset }, ctx: DpmaToolContext) => {
 		const checked = validateDpmaPatentQuery(query);
 		if (!checked.ok) throwDpmaFailure(checked.error);
 		const { hits, ...list } = dataOf(await ctx.connectors.dpma.searchRegister(query));
@@ -121,7 +130,7 @@ const getDpmaRegisterRecord = tool({
 		events_limit: pageLimit(DPMA_EVENTS_DEFAULT_LIMIT, 'events'),
 		events_offset: pageOffset('event'),
 	}),
-	handler: async ({ number, events_limit: limit, events_offset: offset }, ctx) => {
+	handler: async ({ number, events_limit: limit, events_offset: offset }, ctx: DpmaToolContext) => {
 		const { events, ...record } = dataOf(await ctx.connectors.dpma.lookupRegisterRecord(number));
 		const page = events.slice(offset, offset + limit);
 		const next = offset + page.length;
@@ -146,7 +155,7 @@ const getDpmaSearchSyntax = tool({
 		'No DPMA call. Read it before search_dpma_register.',
 	access: 'none',
 	input: z.object({}),
-	handler: async () => ({
+	handler: async (_input, _ctx: DpmaToolContext) => ({
 		provider: 'dpma',
 		fields: Object.values(DPMA_PATENT_FIELDS),
 		booleanOperators: [...DPMA_BOOLEAN_OPERATORS],
@@ -174,6 +183,6 @@ const getDpmaSearchSyntax = tool({
  * The DPMA tools, in catalog order. Register them only in the door that holds
  * the DPMAconnectPlus access of the firm; they are not in `officeTools()`.
  */
-export function dpmaTools(): ToolDefinition[] {
+export function dpmaTools(): DpmaToolDefinition[] {
 	return [searchDpmaRegister, getDpmaRegisterRecord, getDpmaSearchSyntax];
 }

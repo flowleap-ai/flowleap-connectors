@@ -65,7 +65,7 @@ export interface ToolContext {
 }
 
 /** One tool, as both hosts register it. */
-export interface ToolDefinition<I = unknown, O = unknown> {
+export interface ToolDefinition<I = unknown, O = unknown, C = ToolContext> {
 	/** The backend's tool name, unchanged in every host (ADR 0019 decision 5), e.g. `search_patents`. */
 	readonly name: string;
 	/** The exact description text the backend serves. */
@@ -75,7 +75,7 @@ export interface ToolDefinition<I = unknown, O = unknown> {
 	readonly annotations?: ToolAnnotations;
 	/** The credential the tool needs. */
 	readonly access?: ToolAccess;
-	handler(input: I, ctx: ToolContext): Promise<O>;
+	handler(input: I, ctx: C): Promise<O>;
 }
 
 /** The JSON Schema of a tool input, as `z.toJSONSchema` writes it. */
