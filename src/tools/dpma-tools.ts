@@ -83,7 +83,7 @@ const searchDpmaRegister = tool({
 		'unknown field code or a syntax error is refused with the reason. get_dpma_search_syntax gives the field codes. ' +
 		'The answer holds one page of hits (default 25) with hitsTotal, the DPMA counters, and nextOffset when more hits are left. ' +
 		'Use the leadingRegisteredNumber of a hit with get_dpma_register_record. The DPMA cuts a list at the hit limit of the ' +
-		'account (1000): limited=true then means a narrower query is needed.',
+		'account (10000): limited=true then means a narrower query is needed.',
 	access: 'dpma',
 	input: z.object({
 		query: z.string().min(1).describe("An expert query of DPMAregister, for example 'TI=Elektrofahrzeug UND INH=Siemens'."),

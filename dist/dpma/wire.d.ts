@@ -17,9 +17,10 @@
 import { type DpmaFailure, type DpmaHitList, type DpmaRegisterRecord } from './types.js';
 /**
  * Read a failure answer of the DPMA. The DPMA sends failures as XML bodies:
- * an `Error` element for a refused login and for a refused value, and a
- * `Transaction` element for "data not available" (the patent service also
- * puts it inside an element named `TradeMarkTransactionBody`).
+ * an `Error` element for a refused login, a refused value, missing permission
+ * or a missing resource, and a `Transaction` element for "data not available"
+ * (the patent service also puts it inside an element named
+ * `TradeMarkTransactionBody`).
  * @returns the failure, or undefined when the body is not a failure answer.
  */
 export declare function failureFromXml(parsed: unknown): DpmaFailure | undefined;

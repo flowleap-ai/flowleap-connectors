@@ -103,21 +103,29 @@ const hitListErrorRoot = z.object({ HitList: z.object({ ErrorMessage: z.array(te
 
 /** The text of the DPMA when it refuses a value ("invalid input value ''"). */
 const INVALID_INPUT = /invalid input value|ungültiger eingabewert/i;
+/** The text of the DPMA when it refuses a login ("Authentification failed" is the spelling of the DPMA). */
+const AUTH_FAILED = /authentifi(?:c|k)ation\s+failed|authentication\s+failed|authentifizierung\s+fehlgeschlagen/i;
+/** The text of the DPMA when a resource does not exist. */
+const NOT_FOUND = /^not found$|^nicht gefunden$/i;
 
 /**
  * Read a failure answer of the DPMA. The DPMA sends failures as XML bodies:
- * an `Error` element for a refused login and for a refused value, and a
- * `Transaction` element for "data not available" (the patent service also
- * puts it inside an element named `TradeMarkTransactionBody`).
+ * an `Error` element for a refused login, a refused value, missing permission
+ * or a missing resource, and a `Transaction` element for "data not available"
+ * (the patent service also puts it inside an element named
+ * `TradeMarkTransactionBody`).
  * @returns the failure, or undefined when the body is not a failure answer.
  */
 export function failureFromXml(parsed: unknown): DpmaFailure | undefined {
 	const error = errorRoot.safeParse(parsed);
 	if (error.success) {
 		const attributes = error.data.Error.$;
-		const message = attributes.Message_EN?.trim() || attributes.Message_DE?.trim() || 'DPMA refused the login';
-		// An `Error` that names an invalid value is not a login failure.
-		return INVALID_INPUT.test(message) ? { kind: 'bad_input', message } : { kind: 'auth', message };
+		const message = attributes.Message_EN?.trim() || attributes.Message_DE?.trim();
+		if (!message) return undefined;
+		if (INVALID_INPUT.test(message)) return { kind: 'bad_input', message };
+		if (AUTH_FAILED.test(message)) return { kind: 'auth', message };
+		if (NOT_FOUND.test(message)) return { kind: 'not_available', message };
+		return { kind: 'upstream', message };
 	}
 	const transaction = transactionRoot.safeParse(parsed);
 	if (transaction.success) {
@@ -470,8 +478,8 @@ function ipcClassesOf(groups: readonly ({ 'ipc-calls': z.infer<typeof ipcClass>[
 
 function eventOf(event: z.infer<typeof eventData>): DpmaRegisterEvent | undefined {
 	const status = first(event['procedural-status']);
+	if (status === undefined) return undefined;
 	const date = first(event['date-of-procedural-status']);
-	if (status === undefined || date === undefined) return undefined;
 	const publication = event['publication-info'][0];
 	const publicationInfo =
 		publication &&

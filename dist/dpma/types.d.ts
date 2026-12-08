@@ -206,8 +206,8 @@ export interface DpmaRegisterEvent {
     readonly procedure: string;
     /** `procedural-status`: the code of the DPMA, for example `R200`. */
     readonly status: string;
-    /** ISO date `YYYY-MM-DD`. */
-    readonly date: string;
+    /** ISO date `YYYY-MM-DD`. Optional in the DPMA schema (`minOccurs="0"`). */
+    readonly date?: string;
     /** The date of the publication in the Patentblatt, when the event has one. */
     readonly publicationDate?: string;
     /** The published documents of the event, for example `DE000010027360A1`. */

@@ -175,7 +175,7 @@ export async function getDpmaVersion(ctx) {
 /**
  * Run an expert search on patents and utility models.
  * @param query - a query in the expert syntax of DPMAregister, for example `INH=Siemens UND AT>=01.01.2020`.
- * A `limited` list is cut at the hit limit of the account (1000, or 100 for a test access).
+ * A `limited` list is cut at the hit limit of the account (10000, or 100 for a test access).
  */
 export async function searchDpmaRegister(ctx, query) {
     const trimmed = query.trim();
