@@ -18,10 +18,10 @@
  */
 
 import { throwIfClientGone, withClientAbort } from '../client-abort.js';
-import type { ConnectorContext } from '../context.js';
+import { createContext, type ConnectorContext } from '../context.js';
 import { ClientGoneError } from '../errors.js';
 import { parseRetryAfter } from '../fetch-with-retry.js';
-import type { CredentialLookup } from '../host.js';
+import type { ConnectorHost, CredentialLookup } from '../host.js';
 import { dpmaPublicationNumbersMatch, isDpmaRegisteredNumber, parseDpmaPublicationNumber } from './numbers.js';
 import { formatDpmaPublicationWeek, isDpmaExtractPeriod } from './period.js';
 import {
@@ -198,7 +198,7 @@ export async function getDpmaVersion(ctx: ConnectorContext): Promise<DpmaResult<
 /**
  * Run an expert search on patents and utility models.
  * @param query - a query in the expert syntax of DPMAregister, for example `INH=Siemens UND AT>=01.01.2020`.
- * A `limited` list is cut at the hit limit of the account (1000, or 100 for a test access).
+ * A `limited` list is cut at the hit limit of the account (10000, or 100 for a test access).
  */
 export async function searchDpmaRegister(ctx: ConnectorContext, query: string): Promise<DpmaResult<DpmaHitList>> {
 	const trimmed = query.trim();
@@ -511,4 +511,40 @@ export async function getDpmaSearchableFullText(ctx: ConnectorContext, documentI
 	const path = documentPath('getRecherchierbarerVolltext', documentId);
 	if (!path.ok) return path;
 	return bufferedBinary(ctx, await dpmaGet(ctx, path.data, DOCUMENT_TIMEOUT_MS), 'searchable full text', 'pdf');
+}
+
+/** Bind every DPMA client operation to one {@link ConnectorContext}. */
+export function createDpmaClient(ctx: ConnectorContext) {
+	return {
+		getVersion: () => getDpmaVersion(ctx),
+		searchRegister: (query: string) => searchDpmaRegister(ctx, query),
+		getRegisterInfo: (leadingRegisteredNumber: string) => getDpmaRegisterInfo(ctx, leadingRegisteredNumber),
+		getRegisterInfoByPublicationNumber: (publicationNumber: string) => getDpmaRegisterInfoByPublicationNumber(ctx, publicationNumber),
+		lookupRegisterRecord: (patentNumber: string) => lookupDpmaRegisterRecord(ctx, patentNumber),
+		getRegisterExtract: (date: string, period: DpmaExtractPeriod) => getDpmaRegisterExtract(ctx, date, period),
+		streamRegisterExtract: (date: string, period: DpmaExtractPeriod) => streamDpmaRegisterExtract(ctx, date, period),
+		getWeeklyDownload: (product: DpmaWeeklyProduct, year: number, week: number) => getDpmaWeeklyDownload(ctx, product, year, week),
+		streamWeeklyDownload: (product: DpmaWeeklyProduct, year: number, week: number) => streamDpmaWeeklyDownload(ctx, product, year, week),
+		getPublicationPdf: (documentId: string) => getDpmaPublicationPdf(ctx, documentId),
+		getSearchableFullText: (documentId: string) => getDpmaSearchableFullText(ctx, documentId),
+		resolveDpmaCredentials: () => resolveDpmaCredentials(ctx),
+	} as const;
+}
+
+export type DpmaClient = ReturnType<typeof createDpmaClient>;
+
+export interface DpmaConnectors {
+	readonly host: ConnectorHost;
+	readonly context: ConnectorContext;
+	readonly dpma: DpmaClient;
+}
+
+/** Build a DPMA-only connector bundle over one host without loading other office clients. */
+export function createDpmaConnectors(host: ConnectorHost): DpmaConnectors {
+	const context = createContext(host);
+	return {
+		host,
+		context,
+		dpma: createDpmaClient(context),
+	};
 }

@@ -9,6 +9,10 @@
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
+    },
+    "./dpma": {
+      "types": "./dist/dpma/index.d.ts",
+      "default": "./dist/dpma/index.js"
     }
   },
   "files": [
@@ -18,10 +22,11 @@
     "THIRD_PARTY_NOTICES.md"
   ],
   "engines": {
-    "node": ">=24"
+    "node": "^22.18.0 || >=23.6.0"
   },
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
+    "prepare": "npm run build",
     "typecheck": "tsc -p tsconfig.build.json --noEmit && tsc -p cli/tsconfig.json",
     "test": "vitest run",
     "lint": "eslint src/ cli/",

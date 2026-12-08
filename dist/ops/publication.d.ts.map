@@ -1,0 +1,1 @@
+{"version":3,"file":"publication.d.ts","sourceRoot":"","sources":["../../src/ops/publication.ts"],"names":[],"mappings":"AAUA,iGAAiG;AACjG,wBAAgB,iBAAiB,CAAC,GAAG,EAAE,MAAM,GAAG;IAAE,KAAK,EAAE,MAAM,CAAC;IAAC,IAAI,EAAE,MAAM,CAAC;IAAC,IAAI,EAAE,MAAM,CAAA;CAAE,CAyB5F;AAED,qGAAqG;AACrG,wBAAgB,iBAAiB,CAAC,IAAI,EAAE,GAAG,EAAE,SAAS,EAAE,MAAM,EAAE,QAAQ,UAAQ,GAAG,GAAG,CAkBrF"}

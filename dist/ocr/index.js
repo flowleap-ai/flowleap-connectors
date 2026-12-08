@@ -1,0 +1,28 @@
+/*---------------------------------------------------------------------------------------------
+ *  The OCR module of the package (PRD #105, fan-out #108; ADR 0019 C3a).
+ *
+ *  - runOcr / verifyKey / isOcrConfigured — the Mistral OCR client over the
+ *    host's `mistral` credential (./ocr.ts), bound as `createConnectors(host).ocr`
+ *  - ocrInputSchema — the single zod validation source of the `ocr` tool
+ *  - resolveOcr — the resolution order every internal caller of OCR follows
+ *  - OcrInputError / OcrNotConfiguredError / OcrConfigurationError, OCR_MODEL / OCR_SUPPORTED_FORMATS
+ *--------------------------------------------------------------------------------------------*/
+import { runOcr } from './ocr.js';
+export { runOcr, verifyKey, isOcrConfigured, OcrInputError, OcrNotConfiguredError, OcrConfigurationError, OcrHostKeyRejectedError, OCR_MODEL, OCR_CACHE_TTL, OCR_RESPONSE_SHAPE_VERSION, OCR_SUPPORTED_FORMATS, MISTRAL_API_BASE, } from './ocr.js';
+export { ocrInputSchema } from './schema.js';
+/**
+ * The OCR an internal caller runs (the IFW document reader), in this order:
+ * the host's own `ocr` capability when it supplies one; else the package
+ * client when the host holds a `mistral` credential; else nothing — the
+ * caller answers its existing not-configured error (`ocr_unavailable`).
+ */
+export async function resolveOcr(ctx) {
+    if (ctx.host.ocr)
+        return ctx.host.ocr;
+    const lookup = await ctx.host.credentials('mistral');
+    if (lookup.status === 'available' && lookup.credentials.apiKey) {
+        return { run: (input) => runOcr(ctx, input) };
+    }
+    return undefined;
+}
+//# sourceMappingURL=index.js.map

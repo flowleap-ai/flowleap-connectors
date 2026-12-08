@@ -1,0 +1,1 @@
+{"version":3,"file":"cache-visibility.d.ts","sourceRoot":"","sources":["../src/cache-visibility.ts"],"names":[],"mappings":"AA0BA;;;;GAIG;AACH,wBAAsB,sBAAsB,CAAC,CAAC,EAC7C,EAAE,EAAE,MAAM,OAAO,CAAC,CAAC,CAAC,GAClB,OAAO,CAAC;IAAE,MAAM,EAAE,CAAC,CAAC;IAAC,MAAM,EAAE,OAAO,GAAG,SAAS,CAAA;CAAE,CAAC,CAOrD;AAED;;;GAGG;AACH,wBAAgB,eAAe,CAAC,MAAM,EAAE,OAAO,GAAG,IAAI,CAErD"}

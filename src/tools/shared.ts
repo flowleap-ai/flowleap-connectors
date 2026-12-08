@@ -78,14 +78,14 @@ export function titleFromToolName(name: string): string {
  * read-only hints. `access` names the credential the tool spends — stated on
  * every office tool, so a host can key-gate the call before the handler runs.
  */
-export function tool<S extends z.ZodType>(def: {
+export function tool<S extends z.ZodType, C = ToolContext>(def: {
 	name: string;
 	description: string;
 	input: S;
-	handler: (input: z.infer<S>, ctx: ToolContext) => Promise<unknown>;
+	handler: (input: z.infer<S>, ctx: C) => Promise<unknown>;
 	access: ToolAccess;
 	annotations?: { title: string };
-}): ToolDefinition {
+}): ToolDefinition<unknown, unknown, C> {
 	if (def.annotations && def.annotations.title.trim().length === 0) {
 		throw new Error(`tool ${def.name}: annotations.title must not be blank`);
 	}
@@ -100,7 +100,7 @@ export function tool<S extends z.ZodType>(def: {
 			destructiveHint: false,
 		},
 		handler: def.handler,
-	} as unknown as ToolDefinition;
+	} as unknown as ToolDefinition<unknown, unknown, C>;
 }
 
 // ============================================================================

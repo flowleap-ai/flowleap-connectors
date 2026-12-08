@@ -214,6 +214,17 @@ describe('the register record: events', () => {
 		expect(related.events[0]!.applicants).toBeUndefined();
 		expect(related.events[0]!.representativeParties).toBeUndefined();
 	});
+
+	it('keeps an event whose date-of-procedural-status is absent (minOccurs="0" in the XSD)', async () => {
+		const body = fixture('patent_info.xml').replace(
+			'<events>',
+			'<events><event-data><type-of-procedure>verwaltungsverfahren</type-of-procedure><procedural-status>R999</procedural-status></event-data>',
+		);
+		const parsed = await parseDpmaRegisterRecord(body);
+		if (!parsed.ok) throw new Error(parsed.error.message);
+		expect(parsed.data.events[0]).toEqual({ procedure: 'verwaltungsverfahren', status: 'R999', publishedDocuments: [] });
+		expect(parsed.data.events).toHaveLength(6);
+	});
 });
 
 /** Every element path and attribute of a parsed XML tree, with its text. */

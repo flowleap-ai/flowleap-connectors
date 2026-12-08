@@ -163,6 +163,22 @@ describe('parseDpmaFailure', () => {
 
 	it('reads a refused login', async () => {
 		expect(await parseDpmaFailure(fixture('auth_error.xml'))).toEqual({ kind: 'auth', message: 'Authentification failed' });
+		expect(await parseDpmaFailure('<Error Message_DE="Authentifizierung fehlgeschlagen"/>')).toEqual({
+			kind: 'auth',
+			message: 'Authentifizierung fehlgeschlagen',
+		});
+	});
+
+	it('does not misclassify non-auth Error envelopes as a refused login', async () => {
+		expect(await parseDpmaFailure('<Error Message_DE="Nicht gefunden" Message_EN="Not found"/>')).toEqual({
+			kind: 'not_available',
+			message: 'Not found',
+		});
+		expect(await parseDpmaFailure('<Error Message_EN="No permission of user=sip for right=getPatentschriften"/>')).toEqual({
+			kind: 'upstream',
+			message: 'No permission of user=sip for right=getPatentschriften',
+		});
+		expect(await parseDpmaFailure('<Error Message_DE="" Message_EN=""/>')).toBeUndefined();
 	});
 
 	it('reads "data not available"', async () => {
