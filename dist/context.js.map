@@ -1,0 +1,1 @@
+{"version":3,"file":"context.js","sourceRoot":"","sources":["../src/context.ts"],"names":[],"mappings":"AAAA;;;;;;;;;;;;;gGAagG;AA6ChG,MAAM,UAAU,aAAa,CAAC,IAAmB;IAChD,OAAO;QACN,IAAI;QACJ,KAAK,EAAE;YACN,GAAG,EAAE,EAAE,MAAM,EAAE,IAAI,GAAG,EAAE,EAAE,cAAc,EAAE,IAAI,GAAG,EAAE,EAAE;YACrD,GAAG,EAAE,EAAE,qBAAqB,EAAE,CAAC,EAAE;SACjC;KACD,CAAC;AACH,CAAC"}
