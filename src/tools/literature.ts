@@ -71,7 +71,8 @@ export const literatureTools: ToolDefinition[] = [
 			'The caller may send its own Semantic Scholar key in the X-Semantic-Scholar-Key header ' +
 			`(a rejected key is reported as reason ${KEY_REJECTED_REASON} on the scholar source row); never ask ` +
 			'the human for the key value in the chat. ' +
-			'For OpenAlex-backed non-patent literature with open-access/type filters use search_npl.',
+			'For OpenAlex-backed non-patent literature with open-access/type filters use search_npl. ' +
+			'Use get_search_syntax(provider="academic") for syntax and limits.',
 		input: z.object({
 			query: z.string().min(1).describe('Search query for academic papers'),
 			sources: z
@@ -106,7 +107,8 @@ export const literatureTools: ToolDefinition[] = [
 			'proceedings, book chapters, preprints, reviews, theses, reports, standards) with abstracts, ' +
 			'citation counts, and concept tags. ' +
 			'Filter by publication year, open-access status, and publication type; paginate with limit/page. ' +
-			'For Semantic Scholar/arXiv searches use search_academic.',
+			'For Semantic Scholar/arXiv searches use search_academic. ' +
+			'Use get_search_syntax(provider="openalex") for syntax, filters and limits.',
 		input: z.object({
 			query: z.string().min(1).describe('Search query for scholarly works'),
 			limit: lenientNumber(z.number().int().min(1).max(50).default(25).describe('Results per page (max 50)')),

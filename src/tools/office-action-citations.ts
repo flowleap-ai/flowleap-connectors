@@ -114,7 +114,9 @@ export const searchEnrichedCitationsTool: ToolDefinition = tool({
 	name: 'search_enriched_citations',
 	annotations: { title: 'Search US office actions citing a document' },
 	description:
-		'Find USPTO office actions citing a given document (forward enriched citations), with category and examiner filters.',
+		'Find USPTO office actions citing a given document (forward enriched citations), with category and examiner filters. ' +
+		'Write cited_document with spaces between country, number and kind code (e.g. "US 20150284881 A1"); the compact form returns 0. ' +
+		'Use get_search_syntax(provider="uspto") for syntax and limits.',
 	input: z.object({
 		cited_document: flexibleId(4).describe('Cited patent/publication number'),
 		size: lenientNumber(z.number().int().min(1).max(1000).default(100)),

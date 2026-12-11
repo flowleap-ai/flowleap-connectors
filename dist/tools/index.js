@@ -5,8 +5,9 @@
 export { toolInputJsonSchema } from './definition.js';
 export { lenientBoolean, lenientNumber, booleanFromText, numberFromText } from './lenient-input.js';
 export { officeTools, patentNumberInput, usApplicationNumberInput } from './office-tools.js';
+export { OFFICE_HELP_PROVIDERS, OFFICE_CONNECTOR_HELP, connectorHelp, } from './connector-help.js';
 export { ocrTool } from './ocr-tool.js';
-export { dpmaTools, DPMA_SEARCH_DEFAULT_LIMIT, DPMA_EVENTS_DEFAULT_LIMIT, } from './dpma-tools.js';
+export { dpmaTools, DPMA_CONNECTOR_HELP, DPMA_SEARCH_DEFAULT_LIMIT, DPMA_EVENTS_DEFAULT_LIMIT, } from './dpma-tools.js';
 export { familyAnswer, legalStatusPage } from './answer-size.js';
 export { EXAMINER_BASELINE_SHAPE_VERSION, } from './examiner-baseline.js';
 export { FIGURE_BUDGET_CHARS, MAX_FIGURE_PAGES, } from './patent-image.js';

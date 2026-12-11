@@ -147,36 +147,49 @@ const getDpmaRegisterRecord = tool({
 	},
 });
 
+export const DPMA_CONNECTOR_HELP = {
+	provider: 'dpma' as const,
+	language: 'DPMAregister Expert Query (DPMAconnectPlus)',
+	summary:
+		'Expert query syntax and limits for German patents and utility models in DPMAregister. ' +
+		'Queries are validated locally before sending any request.',
+	fields: Object.values(DPMA_PATENT_FIELDS),
+	booleanOperators: [...DPMA_BOOLEAN_OPERATORS],
+	comparisonOperators: [...DPMA_COMPARISON_OPERATORS],
+	rules: [
+		'A query has at least one FIELD=value pattern. Field codes are upper case.',
+		'Operators are AND, OR, NOT or UND, ODER, NICHT, in any case. A query does not start or end with an operator.',
+		'Put a value with spaces in double quotes: INH="Siemens AG".',
+		'A date is dd.mm.yyyy. Compare a date field with =, >=, <=, > or <.',
+		'? at the end of a value is a wildcard: IC=H02K?.',
+		'Round brackets group terms. Curly brackets join an event type and its date: {VST=pub-offenlegungschrift UND VSTT=05.01.2011}.',
+	],
+	limits: [
+		'DPMA cuts search results at the account hit limit (10,000): limited=true means you must narrow the query (for example with IC= or AT>=).',
+		`Pagination: search_dpma_register returns 1 to ${ANSWER_MAX_LIMIT} hits per call (default 25); get_dpma_register_record returns 1 to ${ANSWER_MAX_LIMIT} events per call (default 20).`,
+		'Looking up a record by publication number costs one search first, and the record must contain that publication.',
+		'No PDF, full text, weekly download or letter retrieval via MCP tools: register metadata and events only.',
+		'Requires firm DPMAconnectPlus credentials (dpma); HTTP 429 returns rate_limit_exceeded with retry_after.',
+	],
+	examples: [
+		'TI=Elektrofahrzeug',
+		'TI=Elektrofahrzeug UND INH=Siemens',
+		'(TI=Motor ODER TI=Antrieb) UND IC=H02K?',
+		'INH="Siemens AG" UND AT>=01.01.2024',
+		'{VST=pub-offenlegungschrift UND VSTT=05.01.2011}',
+		'SART=Patent UND PET=09.09.2010 UND IC=G01N?',
+	],
+};
+
 const getDpmaSearchSyntax = tool({
 	name: 'get_dpma_search_syntax',
 	description:
-		'The expert query syntax of DPMAregister for patents and utility models: the field codes with their names and ' +
-		'input (text or a date dd.mm.yyyy), the Boolean operators in English and German, the comparisons, and examples. ' +
-		'No DPMA call. Read it before search_dpma_register.',
+		'Help reference for DPMAregister (patents and utility models): field codes with names and input types ' +
+		'(text or date dd.mm.yyyy), Boolean operators in English and German, comparisons, limits (hit cap, pagination, ' +
+		'rate limit), and examples. No DPMA call. Read it before search_dpma_register.',
 	access: 'none',
 	input: z.object({}),
-	handler: async (_input, _ctx: DpmaToolContext) => ({
-		provider: 'dpma',
-		fields: Object.values(DPMA_PATENT_FIELDS),
-		booleanOperators: [...DPMA_BOOLEAN_OPERATORS],
-		comparisonOperators: [...DPMA_COMPARISON_OPERATORS],
-		rules: [
-			'A query has at least one FIELD=value pattern. Field codes are upper case.',
-			'Operators are AND, OR, NOT or UND, ODER, NICHT, in any case. A query does not start or end with an operator.',
-			'Put a value with spaces in double quotes: INH="Siemens AG".',
-			'A date is dd.mm.yyyy. Compare a date field with =, >=, <=, > or <.',
-			'? at the end of a value is a wildcard: IC=H02K?.',
-			'Round brackets group terms. Curly brackets join an event type and its date: {VST=pub-offenlegungschrift UND VSTT=05.01.2011}.',
-		],
-		examples: [
-			'TI=Elektrofahrzeug',
-			'TI=Elektrofahrzeug UND INH=Siemens',
-			'(TI=Motor ODER TI=Antrieb) UND IC=H02K?',
-			'INH="Siemens AG" UND AT>=01.01.2024',
-			'{VST=pub-offenlegungschrift UND VSTT=05.01.2011}',
-			'SART=Patent UND PET=09.09.2010 UND IC=G01N?',
-		],
-	}),
+	handler: async (_input, _ctx: DpmaToolContext) => DPMA_CONNECTOR_HELP,
 });
 
 /**
