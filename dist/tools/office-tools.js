@@ -165,7 +165,7 @@ const definitions = [
             'status, opponents and dates. ' +
             'EP applications only. epo_ops published-data search has no representative index; the US attorney of ' +
             'record is search_patents provider=uspto on `recordAttorney.attorneyBag.lastName`, or get_attorney per ' +
-            'application.',
+            'application. Use get_search_syntax(provider="epo_register") for the indexes, rules and limits.',
         input: z.object({
             query: z.string().min(1).describe('EP Register CQL, e.g. re=Kreuels (see get_search_syntax provider=epo_register)'),
             range: z
@@ -417,7 +417,7 @@ const definitions = [
         annotations: { title: 'Get forward citations' },
         description: 'Forward citations (documents citing this patent) via EPO OPS, with a citation-type filter. The rows carry ' +
             'no citation origin of their own (`citedIn` repeats the filter): the citation origin (e.g. SEA examiner ' +
-            'search, APP applicant) of every citation of one patent, in one call, comes from patstat_patent — "who cites X and how" goes there.',
+            'search, APP applicant) of every citation of one patent, in one call, comes from patstat_patent when patstat_patent is in your tool list.',
         input: patentNumberInput.extend({
             type: z.enum(['all', 'examination', 'opposition', 'applicant', 'other']).default('all'),
             range: z.string().regex(/^\d+-\d+$/).default('1-25'),
@@ -798,7 +798,7 @@ const definitions = [
             'Cite `publication` on every member. `docdbApplication` and the deprecated `number` carry DOCDB\'s ' +
             'application format on application and priority members, which for US reads like a filing number ' +
             'and is not one ("US10374408 (A)" is USPTO application 12/103,744) — never print either as a ' +
-            'filing or priority number (#419). ' +
+            'filing or priority number. ' +
             `THE DEFAULT ANSWER IS A SUMMARY (view="summary"): \`representatives.members\` holds the first ${FAMILY_DEFAULT_LIMIT} members ` +
             '(`representativesTotal` is the number of all members, `representativesReturned` the number in this answer; ' +
             '`offset` gives the next page), `countries` counts the members of the whole family by office, and the row list `members` is ' +

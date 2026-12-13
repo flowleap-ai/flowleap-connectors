@@ -81,7 +81,7 @@ export const searchOfficeActionCitationsTool: ToolDefinition = tool({
 		'references an examiner used to reject claims under 35 USC 102/103, distinct from (and materially stronger ' +
 		'evidence than) the patent-cited references in a patent\'s own bibliography. Filter by category, ' +
 		'examiner_cited_only, and date_range over the office-action date. ' +
-		'Novelty recipe: category="X" with examiner_cited_only=true reproduces the legacy novelty route — the ' +
+		'For novelty: category="X" with examiner_cited_only=true gives the ' +
 		'X-category references the examiner held to destroy novelty under 35 USC 102 on their own. ' +
 		'For aggregate counts only, use get_citation_stats.',
 	input: z.object({
@@ -143,7 +143,6 @@ export const getCitationStatsTool: ToolDefinition = tool({
 		'Citation statistics for the examiner-cited prior art of a US application (USPTO enriched citation data): ' +
 		'total citations, counts by category (X = alone destroys novelty, Y = combines for obviousness, A = background, other), ' +
 		'origin counts (examiner-cited, applicant-cited, unknown origin — each row lands in exactly one bucket), and the non-patent-literature (NPL) count. ' +
-		'Parity with the legacy GET /v1/citation-search/stats route. ' +
 		'For the citation records themselves use search_office_action_citations.',
 	input: z.object({
 		application_number: flexibleId(4).describe('USPTO application number, e.g. 16123456'),

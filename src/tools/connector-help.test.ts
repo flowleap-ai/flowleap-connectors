@@ -7,6 +7,7 @@ import {
 	dpmaTools,
 	OFFICE_HELP_PROVIDERS,
 	officeTools,
+	SEARCH_PATENTS_INDEX_DESCRIPTION,
 	type ConnectorHelpEntry,
 	type ToolContext,
 } from '../index.js';
@@ -87,5 +88,28 @@ describe('connector help (F12 08, ADR 0039 decision 5)', () => {
 		expect(officeByName.get('search_academic')!.description).toContain('provider="academic"');
 		expect(officeByName.get('search_enriched_citations')!.description).toContain('US 20150284881 A1');
 		expect(officeByName.get('ocr')!.description).toContain('provider="ocr"');
+	});
+
+	it('names the help call in each search tool, and the provider of each help', () => {
+		// search_patents keeps its text of before ADR 0026 byte for byte (search-patents-schema.test.ts); it names get_search_syntax.
+		expect(officeByName.get('search_patents')!.description).toContain('Use get_search_syntax');
+		expect(officeByName.get('search_register')!.description).toContain('get_search_syntax(provider="epo_register")');
+		expect(dpmaByName.get('search_dpma_register')!.description).toContain('get_dpma_search_syntax');
+	});
+
+	it('keeps each tool text free of method, backend history and tools that a host may not have', () => {
+		for (const definition of [
+			...officeTools(),
+			...dpmaTools(),
+			{ name: 'search_patents (with the index)', description: SEARCH_PATENTS_INDEX_DESCRIPTION },
+		]) {
+			const text = definition.description;
+			expect(text, definition.name).not.toMatch(/\brecipe\b/i);
+			expect(text, definition.name).not.toMatch(/\blegacy\b/i);
+			expect(text, definition.name).not.toMatch(/#\d+|\bPRD\b/);
+			for (const mention of text.match(/patstat_\w+/g) ?? []) {
+				expect(text, `${definition.name} names ${mention} without a condition`).toContain(`${mention} is in your tool list`);
+			}
+		}
 	});
 });
