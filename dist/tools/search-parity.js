@@ -173,8 +173,7 @@ export const SEARCH_PATENTS_INDEX_DESCRIPTION = 'Search patents. Start discovery
     'plain words with "phrases", OR and -exclusions, plus the filters cpc (subclass, ' +
     'main group or symbol), applicant, inventor, office, kind, from/to (publication date) and sort=relevance|date; results carry `total`, ' +
     '`source: "publication_index"`, `asOf` (the edition date) and the CC BY attribution. Use provider=epo_ops for publications newer ' +
-    'than `asOf`, for CQL field precision and for an exact applicant or family check. A landscape starts with an index search and ' +
-    'patstat_technology, before patstat_query SQL. ' +
+    'than `asOf`, for CQL field precision and for an exact applicant or family check. ' +
     SEARCH_PATENTS_DESCRIPTION.replace(/^Search patents\. /, '');
 // ============================================================================
 // EPO hydration fan-out (route parity: full abstract, full applicant list)

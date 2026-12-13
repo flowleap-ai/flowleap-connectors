@@ -46,6 +46,7 @@ import {
 	SUMMARY_CITED_REFERENCES,
 	withCitedReferencesPage,
 } from './answer-size.js';
+import { OFFICE_CONNECTOR_HELP, OFFICE_HELP_PROVIDERS } from './connector-help.js';
 import { DOSSIER_NOTE, dossierLink } from '../dossier-links.js';
 import type { ToolContext, ToolDefinition } from './definition.js';
 import { examinerBaselineTool } from './examiner-baseline.js';
@@ -162,111 +163,6 @@ export function registerSearchTimeout(query: string, range: string, timeoutMs: n
 	);
 }
 
-const SEARCH_SYNTAX: Record<string, unknown> = {
-	epo_ops: {
-		provider: 'epo_ops',
-		language: 'EPO OPS CQL',
-		summary:
-			'CQL query language. Combine field=value terms with and/or/not. Quote multi-word values. ' +
-			'Three relations join a field to a quoted value: `=`, `all` and `any` (see `relations`). ' +
-			'For a name (pa, in, ia) use `=` or `all`, never `any`.',
-		relations: {
-			'=': 'the value as given, e.g. pa="sonavi labs". The default; use it for a name',
-			all: 'ALL the words, in any order, e.g. pa all "sonavi labs". Also correct for a name',
-			any:
-				'ANY ONE of the words, e.g. cpc any "H01M50/20 H01M10/05" (one class or the other). Never use `any` on a ' +
-				'name (pa, in, ia): a legal-form word (Inc, Labs, Co, Ltd) matches thousands of companies. Measured on OPS ' +
-				'2026-11-22: pa any "sonavi labs" answers 27,132 documents (Altis Labs, Cockroach Labs, …); ' +
-				'pa all "sonavi labs" and pa="sonavi labs" answer the 10 documents of Sonavi Labs',
-		},
-		fields: {
-			ti: 'title, e.g. ti="battery separator"',
-			ab: 'abstract',
-			ta: 'title or abstract',
-			txt: 'title, abstract, applicant, inventor',
-			pa: 'applicant, e.g. pa=siemens or pa="sonavi labs" (not pa any "…")',
-			in: 'inventor',
-			ia: 'inventor or applicant',
-			pn: 'publication number, e.g. pn=EP1000000',
-			ap: 'application number',
-			pr: 'priority number',
-			pd: 'publication date, e.g. pd within "2020 2024"',
-			ic: 'IPC class, e.g. ic=H01M',
-			cpc: 'CPC class, e.g. cpc=H01M50/20',
-			ct: 'cited document (forward citations)',
-		},
-		examples: [
-			'ti="solid state battery" and pa=toyota',
-			'cpc=H01M50/20 and pd within "2019 2024"',
-			'(ta=perovskite and ta="solar cell") not pa=oxford',
-		],
-	},
-	epo_register: {
-		provider: 'epo_register',
-		language: 'EPO OPS Register CQL (search_register)',
-		summary:
-			'CQL over the EP Register (EP applications only). The one grammar with an EP representative index. ' +
-			'Combine field=value terms with and/or/not. Quote multi-word values. The role indexes (re, op, ia, pa, in) ' +
-			'match one role each; `nm` matches a name in any role, so a 0 on a role index is not "absent from the ' +
-			'register". Indexes verified against OPS ' +
-			'2026-10-11 (nm 2026-10-15); `ag`, `rep`, `ab`, `cpc`, `st`, `ps`, `fd`, `ctr` are NOT register indexes (OPS answers ' +
-			'SERVER.DomainAccess): the representative index is `re`, nothing else. The US attorney of record is a ' +
-			'different index on a different provider: uspto `recordAttorney.attorneyBag.lastName`.',
-		fields: {
-			re: 'professional representative (agent) of record, e.g. re=Kreuels',
-			op: 'opponent, e.g. op=Siemens',
-			ia: 'inventor or applicant',
-			pa: 'applicant',
-			in: 'inventor',
-			nm:
-				'name in any role (applicant, inventor, representative, opponent), e.g. nm=Boniberger. Use it when a ' +
-				'role index (re/op/ia/pa/in) answers 0, to find which role the person holds: re=Boniberger 0, ' +
-				'op=Boniberger 3, nm=Boniberger 5 (live 2026-10-15). Names are stored surname-first: use the surname ' +
-				'alone, or nm="Surname, First"; nm="First Last" finds nothing',
-			ti: 'title',
-			pn: 'EP publication number, e.g. pn=EP1000000',
-			ap: 'EP application number, e.g. ap=EP25183540',
-			pr: 'priority number or country, e.g. pr=DE',
-			pd: 'publication date, e.g. pd>=20200101',
-			ic: 'IPC class, e.g. ic=G01M',
-		},
-		examples: ['re=Kreuels', 're="Kreuels" and ia=Syntegon', 'op=Siemens and pd>=20200101', 'nm=Boniberger'],
-	},
-	uspto: {
-		provider: 'uspto',
-		language: 'USPTO ODP Lucene',
-		summary:
-			'Lucene syntax over application metadata fields. Combine with AND/OR/NOT; ranges use [a TO b]. ' +
-			'ODP answers 0 hits, not an error, for a field path it does not index, so use only the paths ' +
-			'listed here (each probed live with a known-positive value, 2026-10-12): a 0 on an unlisted path ' +
-			'means the path is wrong, not that nothing matches. `applicationMetaData.firstNamedApplicant` and ' +
-			'`recordAttorney.attorneyBag.attorneyName` are NOT paths.',
-		fields: {
-			'applicationMetaData.inventionTitle': 'title text',
-			'applicationMetaData.firstApplicantName': 'first-named applicant, e.g. "Syntegon Technology GmbH" or Syntegon*',
-			'applicationMetaData.applicantBag.applicantNameText':
-				'any applicant, not only the first-named (for "Robert Bosch GmbH" it adds 651 records where Bosch is a co-applicant)',
-			'applicationMetaData.inventorBag.inventorNameText': 'any inventor',
-			'applicationMetaData.firstInventorName': 'first-named inventor only',
-			'recordAttorney.attorneyBag.lastName':
-				'attorney or agent of record, last name. This is the USPTO-registered practitioner, so a non-US ' +
-				'representative of the same family (an EP agent) is not expected here; search_register answers the EP side',
-			'recordAttorney.attorneyBag.firstName': 'attorney or agent of record, first name',
-			'recordAttorney.attorneyBag.registrationNumber': 'attorney or agent of record, USPTO registration number',
-			'applicationMetaData.filingDate': 'filing date, e.g. [2020-01-01 TO 2024-12-31]',
-			'applicationMetaData.applicationStatusDescriptionText': 'status, e.g. "Patented Case"',
-			'applicationMetaData.customerNumber': 'USPTO customer number',
-			applicationNumberText: 'application number',
-			'applicationMetaData.patentNumber': 'granted patent number',
-		},
-		examples: [
-			'applicationMetaData.inventionTitle:"machine learning" AND applicationMetaData.filingDate:[2022-01-01 TO 2024-12-31]',
-			'applicationMetaData.firstApplicantName:"International Business Machines"',
-			'recordAttorney.attorneyBag.lastName:Laff AND applicationMetaData.applicationStatusDescriptionText:"Patented Case"',
-		],
-	},
-};
-
 // ============================================================================
 // Tool definitions
 // ============================================================================
@@ -315,11 +211,13 @@ const definitions: ToolDefinition[] = [
 	tool({
 		name: 'get_search_syntax',
 		description:
-			'Query grammar reference for a search provider (epo_ops CQL, uspto ODP Lucene, or epo_register: the ' +
-			'EP Register CQL of search_register, with the representative and opponent indexes).',
-		input: z.object({ provider: z.enum(['epo_ops', 'uspto', 'epo_register']).default('epo_ops') }),
+			'Help reference (syntax, fields, rules, limits and examples) for each connector: epo_ops (CQL), ' +
+			'uspto (ODP Lucene and citations), epo_register (EP Register CQL), openalex (search_npl and get_npl_work), ' +
+			'academic (Semantic Scholar and arXiv), ocr (Mistral Document AI), and index (FlowLeap publication index). ' +
+			'Makes no network call; call it before writing provider queries.',
+		input: z.object({ provider: z.enum(OFFICE_HELP_PROVIDERS).default('epo_ops') }),
 		access: 'none',
-		handler: async (input) => SEARCH_SYNTAX[input.provider],
+		handler: async (input) => OFFICE_CONNECTOR_HELP[input.provider],
 	}),
 	tool({
 		name: 'search_register',
@@ -335,7 +233,7 @@ const definitions: ToolDefinition[] = [
 			'status, opponents and dates. ' +
 			'EP applications only. epo_ops published-data search has no representative index; the US attorney of ' +
 			'record is search_patents provider=uspto on `recordAttorney.attorneyBag.lastName`, or get_attorney per ' +
-			'application.',
+			'application. Use get_search_syntax(provider="epo_register") for the indexes, rules and limits.',
 		input: z.object({
 			query: z.string().min(1).describe('EP Register CQL, e.g. re=Kreuels (see get_search_syntax provider=epo_register)'),
 			range: z
@@ -608,7 +506,7 @@ const definitions: ToolDefinition[] = [
 		description:
 			'Forward citations (documents citing this patent) via EPO OPS, with a citation-type filter. The rows carry ' +
 			'no citation origin of their own (`citedIn` repeats the filter): the citation origin (e.g. SEA examiner ' +
-			'search, APP applicant) of every citation of one patent, in one call, comes from patstat_patent — "who cites X and how" goes there.',
+			'search, APP applicant) of every citation of one patent, in one call, comes from patstat_patent when patstat_patent is in your tool list.',
 		input: patentNumberInput.extend({
 			type: z.enum(['all', 'examination', 'opposition', 'applicant', 'other']).default('all'),
 			range: z.string().regex(/^\d+-\d+$/).default('1-25'),
@@ -1084,7 +982,7 @@ const definitions: ToolDefinition[] = [
 			'Cite `publication` on every member. `docdbApplication` and the deprecated `number` carry DOCDB\'s ' +
 			'application format on application and priority members, which for US reads like a filing number ' +
 			'and is not one ("US10374408 (A)" is USPTO application 12/103,744) — never print either as a ' +
-			'filing or priority number (#419). ' +
+			'filing or priority number. ' +
 			`THE DEFAULT ANSWER IS A SUMMARY (view="summary"): \`representatives.members\` holds the first ${FAMILY_DEFAULT_LIMIT} members ` +
 			'(`representativesTotal` is the number of all members, `representativesReturned` the number in this answer; ' +
 			'`offset` gives the next page), `countries` counts the members of the whole family by office, and the row list `members` is ' +

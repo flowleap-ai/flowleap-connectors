@@ -14,9 +14,17 @@ export type {
 export { toolInputJsonSchema } from './definition.js';
 export { lenientBoolean, lenientNumber, booleanFromText, numberFromText } from './lenient-input.js';
 export { officeTools, patentNumberInput, usApplicationNumberInput, type OfficeToolOptions } from './office-tools.js';
+export {
+	OFFICE_HELP_PROVIDERS,
+	OFFICE_CONNECTOR_HELP,
+	connectorHelp,
+	type OfficeHelpProvider,
+	type ConnectorHelpEntry,
+} from './connector-help.js';
 export { ocrTool } from './ocr-tool.js';
 export {
 	dpmaTools,
+	DPMA_CONNECTOR_HELP,
 	DPMA_SEARCH_DEFAULT_LIMIT,
 	DPMA_EVENTS_DEFAULT_LIMIT,
 	type DpmaToolContext,

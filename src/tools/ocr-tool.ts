@@ -27,7 +27,7 @@ export const ocrTool: ToolDefinition = tool({
 	description:
 		'Optical character recognition over a PDF, image, or office document via Mistral Document AI. Returns markdown-formatted text that preserves document structure; the response is text-only by default (imageCount reports how many images were extracted), pass include_images: true to also get the images as base64. ' +
 		'Use when you need the text of a scanned/native PDF, an image of a page, or a DOCX/PPTX — e.g. to read a patent PDF, an office action, or a figure caption before analyzing it. ' +
-		'Supply exactly one source: file (base64-encoded content, which REQUIRES filename so the type can be inferred) or url (a publicly reachable link). Supported extensions: PDF, PNG, JPG, JPEG, GIF, WEBP, AVIF, DOCX, PPTX. Results are cached for 24h.',
+		'Supply exactly one source: file (base64-encoded content, which REQUIRES filename so the type can be inferred) or url (a publicly reachable link). Supported extensions: PDF, PNG, JPG, JPEG, GIF, WEBP, AVIF, DOCX, PPTX. Results are cached for 24h. Use get_search_syntax(provider="ocr") for input rules and limits.',
 	// The shared module schema (../ocr/schema.ts) — the single validation
 	// source of this tool in every host (#108).
 	input: ocrInputSchema,
