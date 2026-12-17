@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SYNTHETIC record for the tests of @flowleap/connectors/inpi (ADR 0043 decision 10).
+     Not INPI data: every number, name, address and date is invented. The structure follows
+     the `fr-st36Externe` notices as observed by a third party (inpi-patent-harvester, MIT),
+     not an official INPI sample. Its only "mark" is a comment, on purpose: a comment is not the mark. -->
+<fr-patent-document family-id="90000042" date-produced="20260110" kind="B1" doc-number="9990042" country="FR" id="2509042" status="" dtd-version="1.6.0" lang="fr">
+  <!-- flowleap-synthetic="inpi-double" (synthetic) -->
+  <fr-bibliographic-data>
+    <fr-publication-data>
+      <fr-publication-reference data-format="inpi">
+        <document-id><country>FR</country><doc-number>9990042</doc-number><kind>A1</kind><date>20250314</date></document-id>
+        <fr-bopinum>2025-11</fr-bopinum>
+        <fr-nature>Demande française</fr-nature>
+      </fr-publication-reference>
+      <fr-publication-reference data-format="docdb">
+        <document-id><country>FR</country><doc-number>9990042</doc-number><kind>A1</kind><date>20250314</date></document-id>
+      </fr-publication-reference>
+    </fr-publication-data>
+    <fr-application-reference data-format="inpi" doc-id="555990042">
+      <document-id><country>FR</country><doc-number>2509042</doc-number><kind>A</kind><date>20230905</date></document-id>
+    </fr-application-reference>
+    <invention-title lang="fr">VANNE SYNTHETIQUE A DOUBLE SIEGE</invention-title>
+    <parties>
+      <applicants>
+        <applicant app-type="applicant" data-format="liste" sequence="1">
+          <addressbook lang="fr"><orgname>EXEMPLE HYDRAULIQUE SAS</orgname><iid>999000042</iid>
+            <address><address-1>1 RUE FICTIVE</address-1><city>VILLE-EXEMPLE</city><postcode>99000</postcode><country>FR</country></address></addressbook>
+        </applicant>
+        <applicant app-type="applicant" data-format="notice" sequence="1">
+          <addressbook lang="fr"><orgname>Exemple Hydraulique SAS</orgname><address><country>FR</country></address></addressbook>
+        </applicant>
+      </applicants>
+      <inventors>
+        <inventor data-format="liste" sequence="1">
+          <addressbook lang="fr"><last-name>EXEMPLE</last-name><first-name>CAMILLE</first-name><address><country>FR</country></address></addressbook>
+        </inventor>
+        <inventor data-format="notice" sequence="1">
+          <addressbook lang="fr"><last-name>Exemple</last-name><first-name>Camille</first-name><address><country>FR</country></address></addressbook>
+        </inventor>
+      </inventors>
+      <agents>
+        <agent rep-type="agent" data-format="liste" sequence="1">
+          <addressbook lang="fr"><orgname>CABINET FICTIF</orgname><address><country>FR</country></address></addressbook>
+        </agent>
+      </agents>
+    </parties>
+    <fr-owners>
+      <fr-owner data-format="liste" sequence="1">
+        <addressbook lang="fr"><orgname>NOUVEAU TITULAIRE FICTIF SA</orgname><address><country>FR</country></address></addressbook>
+      </fr-owner>
+    </fr-owners>
+  </fr-bibliographic-data>
+  <abstract lang="fr"><p>Un abrégé inventé pour les tests.</p></abstract>
+  <fr-patent-life>
+    <fr-date-availability><date>20250314</date></fr-date-availability>
+    <fr-inscription sequence="1">
+      <registered-number>990042</registered-number>
+      <date>20251020</date>
+      <fr-code-inscription>TO</fr-code-inscription>
+      <fr-nature-inscription>Transmission totale de propriété</fr-nature-inscription>
+      <fr-bopinum>2025-43</fr-bopinum>
+    </fr-inscription>
+  </fr-patent-life>
+</fr-patent-document>

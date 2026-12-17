@@ -49,7 +49,8 @@ that is not valid stops with exit 2 and the reason, and no call is sent;
 
 The keys: `EPO_CLIENT_ID`, `EPO_CLIENT_SECRET`, `USPTO_ODP_API_KEY`,
 `SEMANTIC_SCHOLAR_API_KEY`, `MISTRAL_API_KEY`, `DPMA_CONNECT_PLUS_USERNAME`,
-`DPMA_CONNECT_PLUS_PASSWORD`. `keys` never prints a value.
+`DPMA_CONNECT_PLUS_PASSWORD`, `INPI_USERNAME`, `INPI_PASSWORD`. `keys` never
+prints a value.
 
 Open: the type check covers the build files only. Ten type errors in test files
 came with the split (they are also in the backend); `tsc -p tsconfig.json --noEmit`
@@ -60,7 +61,7 @@ import { createConnectors, type ConnectorHost } from '@flowleap/connectors';
 
 const host: ConnectorHost = {
   fetch: (input, init) => fetch(input, init),
-  async credentials(provider) { /* 'epoOps' | 'usptoOdp' | 'semanticScholar' | 'mistral' | 'dpma' */ },
+  async credentials(provider) { /* 'epoOps' | 'usptoOdp' | 'semanticScholar' | 'mistral' | 'dpma' | 'inpi' */ },
   cache: { get, set },          // optional
   logger: console,
   now: () => Date.now(),
@@ -71,8 +72,12 @@ const biblio = await ops.getBiblio('EP1234567A2');
 ```
 
 `src/host.ts` documents every capability. The package reads no environment and
-holds no process-wide state: the OPS token cache, the OPS throttle buckets and
-the ODP request spacing live on the instance `createConnectors` returns.
+holds no shared process-wide state: the OPS token cache, the OPS throttle buckets and
+the ODP request spacing live on the instance `createConnectors` returns. The
+INPI subpath keeps two private in-memory registries in its modules, keyed by
+object: a `WeakMap` of each session's cookies and a `WeakSet` of the synthetic
+identities it made. They share nothing between sessions, persist nothing, and no
+export reaches them.
 
 ## DPMAconnectPlus (`src/dpma/`)
 
@@ -118,6 +123,77 @@ calls the client for those. The backend host answers `missing` for `dpma`:
 FlowLeap has no contract on 2026-11-16. The wire shapes come from the
 official XSD and from recorded answers of a public Go client; see
 `src/dpma/__fixtures__/README.md`.
+
+## INPI (`src/inpi/`, subpath `@flowleap/connectors/inpi`)
+
+The client of INPI's API PI (Brevets), on the host's `inpi` credential (the
+user name and password of a firm's DATA INPI account). The decision is ADR 0043
+of `flowleap-firm`. The subpath loads neither the OCR nor pdfium.
+
+- `createInpiSession()`: the cookie jar of one client instance. It takes
+  cookies only from answers of `api-gateway.inpi.fr`, refuses a cookie whose
+  `Domain` is another host, replaces each cookie by a later one in order, and
+  gives cookies only to requests to that host. A session shows only
+  `hasSession()` and `clear()`: its cookies live outside the object, and no
+  export, method, serialization or inspection gives one. No cookie is logged,
+  returned or stored by the package. A session is never shared between
+  processes.
+- `createInpiAuthClient(host, session).signIn()`: the two documented calls,
+  `GET …/services/uaa/api/authenticate` (the `XSRF-TOKEN` cookie), then
+  `POST …/auth/login` (`access_token`, `refresh_token`). It takes no identity
+  and never sends `x-forwarded-for`. **The first call may answer 401**: the
+  client expects 401 (or a 2xx) with the `XSRF-TOKEN` cookie, and only then
+  sends the login. A 401 without that cookie ends the sign-in as
+  `unauthorized`, and any other answer (429, 5xx, 3xx, …) ends it with its
+  error; neither sends the login. That the first call answers 401 is an
+  assumption, to check with a real account. After a 401 to the login, or to
+  an API call, the client sends nothing more. A cookie is sent until its
+  `Max-Age` (which wins) or its `Expires` ends, never after.
+- `createInpiApiClient(host, session, identityProvider)`: `getRecord(number)`
+  (`GET …/brevets/notice/pubnum/{number}`) and `search(input)`
+  (`POST …/brevets/search`; `position` and `size` from 0 to 500). It asks the
+  provider before each request; with no identity, or one it refuses, nothing
+  is sent. The caller owns the value; the client only puts it in
+  `x-forwarded-for`. A `SyntheticIdentity` (`createSyntheticIdentity`) exists
+  only for the INPI double in development and test, with an address of a range
+  reserved for documentation; the client refuses at run time a synthetic
+  identity that this function did not make (a look-alike or a copy), and the
+  identity is frozen. There is no way to make a `ValidatedIdentity`, and the
+  client refuses every one at run time, so production calls fail closed. The
+  production client also refuses the ranges reserved for documentation.
+- `parseInpiRecord` and `parseInpiSearch`, with `expect: 'synthetic' | 'real'`
+  (the API client sets it from its identity). The synthetic mark
+  `flowleap-synthetic="inpi-double"` on a record or a hit is checked exactly;
+  the check fails closed (`synthetic-mark-missing`, `synthetic-mark-unknown`,
+  `synthetic-mark-in-real-data`), and a search with one refused hit returns no
+  hit. The search answer's shape is the one the INPI double serves, FlowLeap's
+  choice: INPI's guide does not show it.
+
+Each call answers `{ ok, data }` or `{ ok: false, error: { kind, message } }`.
+A message is fixed text of the package: never a key, a cookie or an answer of
+INPI. A 429 or a 503 carries `retryAfterSeconds`, as in the rest of the package:
+absent when INPI sent no `Retry-After`; a number of seconds (from seconds or from
+an HTTP-date in any of its three forms: IMF-fixdate, RFC 850, asctime); or
+`'unrepresentable'` when INPI sent a `Retry-After` that cannot be read or is too
+large to represent, so that the pause is never dropped or shortened. The package reads no environment. Every fixture
+in `src/inpi/__fixtures__/` is synthetic and says so in its first lines.
+
+### The contract of `ConnectorHost.fetch` for INPI
+
+- **One call of `host.fetch` is exactly one HTTP exchange.** The host sends the
+  request once. It does not retry, and does not follow redirects (the clients
+  ask `redirect: 'manual'`; a 3xx comes back as `unexpected_status`).
+- **The INPI clients never retry and never sleep.** A sign-in makes at most two
+  exchanges, a read or a search exactly one. A 401, a 429, a 5xx, a timeout or
+  a network error comes back as data after that one exchange; the host (the
+  gateway of the app) decides every retry and every pause.
+- **The host may refuse an exchange before any byte leaves**, by throwing
+  `InpiHostRefusal` from `fetch` (no budget, a pause, a lost lease). The client
+  then answers `refused_by_host`, and nothing was sent.
+- **TLS is always checked.** The host never turns off certificate checks.
+- **Each exchange has its own time limit** (`INPI_EXCHANGE_TIMEOUT_MS`, 30
+  seconds, the body included), and follows the caller's abort signal
+  (`host.signal()`).
 
 ## The office tools (ADR 0019 C2a)
 

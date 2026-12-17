@@ -3,8 +3,9 @@ import type { OpsDeadlineExceededError } from './ops/deadline.js';
 /**
  * The providers a host holds credentials for. `mistral` is the OCR key (ADR 0019 C3a).
  * `dpma` is the user name and password of a DPMAconnectPlus contract (./dpma/).
+ * `inpi` is the user name and password of a firm's DATA INPI account (./inpi/).
  */
-export type ConnectorProvider = 'epoOps' | 'usptoOdp' | 'semanticScholar' | 'mistral' | 'dpma';
+export type ConnectorProvider = 'epoOps' | 'usptoOdp' | 'semanticScholar' | 'mistral' | 'dpma' | 'inpi';
 export interface EpoOpsCredentials {
     readonly consumerKey: string;
     readonly consumerSecret: string;
@@ -33,12 +34,21 @@ export interface DpmaCredentials {
     readonly username: string;
     readonly password: string;
 }
+/**
+ * The DATA INPI account of a firm, with its API PI access (Brevets). The
+ * authentication client signs in with it (./inpi/). A host without one answers `missing`.
+ */
+export interface InpiCredentials {
+    readonly username: string;
+    readonly password: string;
+}
 export interface ConnectorCredentialMap {
     epoOps: EpoOpsCredentials;
     usptoOdp: UsptoOdpCredentials;
     semanticScholar: SemanticScholarCredentials;
     mistral: MistralCredentials;
     dpma: DpmaCredentials;
+    inpi: InpiCredentials;
 }
 /**
  * What a credentials lookup answers for one provider.
@@ -272,7 +282,14 @@ export interface ConnectorSettings {
     readonly opsMaxSingleSleepMs?: number;
 }
 export interface ConnectorHost {
-    /** The network. The standard `fetch` signature; retry rules live in this package. */
+    /**
+     * The network, with the standard `fetch` signature. One call is one HTTP
+     * exchange: the host sends it once and never retries it. A retry is only
+     * ever a client's choice: some clients of this package retry through
+     * `fetchWithRetry`; the INPI clients (`./inpi`) never retry and never sleep,
+     * and leave every retry to their caller. A host may refuse an INPI exchange
+     * before it is sent by throwing `InpiHostRefusal` (README, INPI).
+     */
     readonly fetch: (input: string | URL, init?: RequestInit) => Promise<Response>;
     /** The credentials for one provider, looked up per call (a request-scoped answer is fine). */
     credentials<P extends ConnectorProvider>(provider: P): Promise<CredentialLookup<P>>;

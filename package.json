@@ -13,6 +13,10 @@
     "./dpma": {
       "types": "./dist/dpma/index.d.ts",
       "default": "./dist/dpma/index.js"
+    },
+    "./inpi": {
+      "types": "./dist/inpi/index.d.ts",
+      "default": "./dist/inpi/index.js"
     }
   },
   "files": [
