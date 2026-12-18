@@ -96,7 +96,7 @@ export type InpiRefusal = 'sign_in_not_started' | 'unauthorized' | 'session_refu
 
 const REFUSAL_MESSAGES: Readonly<Record<InpiRefusal, string>> = {
 	sign_in_not_started: 'INPI gave no usable XSRF-TOKEN cookie: the sign-in did not start.',
-	unauthorized: 'INPI refused the account the login sent.',
+	unauthorized: 'INPI answered 401 to the login.',
 	session_refused: 'INPI no longer accepts the session.',
 };
 

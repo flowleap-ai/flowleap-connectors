@@ -185,17 +185,20 @@ describe('the INPI API client: what it never sends', () => {
 });
 
 describe('the INPI API client: each answer is data, after exactly one exchange', () => {
-	it('after session_refused, neither retries nor signs in, and keeps the session: the host decides', async () => {
+	it.each([
+		['getRecord', `${NOTICE}/FR9990042`, (client: ReturnType<typeof createInpiApiClient>) => client.getRecord('FR9990042')],
+		['search', SEARCH, (client: ReturnType<typeof createInpiApiClient>) => client.search({ collections: ['FR'], query: '[TIT=vanne]', position: 0, size: 20 })],
+	] as const)('after session_refused from %s, neither retries nor signs in, and keeps the session: the host decides', async (_name, url, call) => {
 		const session = await signedInSession();
 		const { host, fetch } = apiHost(() => new Response('', { status: 401 }));
 		const client = createInpiApiClient(host, session, () => SYNTHETIC);
-		expect(await client.getRecord('FR9990042')).toMatchObject({ ok: false, error: { kind: 'session_refused', status: 401 } });
+		expect(await call(client)).toMatchObject({ ok: false, error: { kind: 'session_refused', status: 401 } });
 		// One exchange, to the API: no retry, no sign-in.
 		expect(fetch).toHaveBeenCalledTimes(1);
-		expect(String(fetch.mock.calls[0]![0])).toBe(`${NOTICE}/FR9990042`);
+		expect(String(fetch.mock.calls[0]![0])).toBe(url);
 		// The session is not cleared: the next call sends the same cookies, until the host signs in again or clears it.
 		expect(session.hasSession()).toBe(true);
-		await client.getRecord('FR9990042');
+		await call(client);
 		expect(fetch).toHaveBeenCalledTimes(2);
 		expect(headersOf(fetch.mock.calls[1]![1] as RequestInit)['cookie']).toBe('XSRF-TOKEN=xsrf-1; access_token=access-1; session_token=refresh-1');
 	});

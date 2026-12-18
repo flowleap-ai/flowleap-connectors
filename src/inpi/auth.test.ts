@@ -117,7 +117,7 @@ describe('the INPI authentication client', () => {
 	});
 
 	it('calls a first exchange without a usable XSRF-TOKEN sign_in_not_started, never unauthorized: the account was never sent', async () => {
-		// unauthorized means one thing: INPI refused the account the login sent.
+		// unauthorized means one thing: INPI answered 401 to the login, which carried the account.
 		for (const [label, answer, status] of [
 			['401 without a cookie', () => new Response('', { status: 401 }), 401],
 			['401 with an XSRF-TOKEN already ended', () => new Response('', { status: 401, headers: [['set-cookie', 'XSRF-TOKEN=xsrf-1; Max-Age=0; Path=/']] }), 401],
@@ -218,7 +218,8 @@ describe('the INPI authentication client', () => {
 	it('gives a refused login as data, with no third exchange and no session', async () => {
 		const { host, fetch } = hostAnswering(xsrfAnswer, () => new Response('{"detail":"Bad credentials"}', { status: 401 }));
 		const session = createInpiSession();
-		expect(await createInpiAuthClient(host, session).signIn()).toMatchObject({ ok: false, error: { kind: 'unauthorized', status: 401 } });
+		// The message says what was observed, not that the keys are wrong (ADR 0043 decision 14).
+		expect(await createInpiAuthClient(host, session).signIn()).toMatchObject({ ok: false, error: { kind: 'unauthorized', status: 401, message: 'INPI answered 401 to the login.' } });
 		// The account was sent: the second exchange is the login.
 		expect(fetch).toHaveBeenCalledTimes(2);
 		expect(String(fetch.mock.calls[1]![0])).toBe(LOGIN);

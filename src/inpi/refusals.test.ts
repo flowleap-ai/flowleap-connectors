@@ -39,35 +39,36 @@ type Client = 'sign-in' | 'api';
 
 /**
  * The model: for every failure kind, which client may give it, and whether it
- * says that INPI refused the account the login sent. `satisfies Record<…>`
+ * says that INPI answered 401 to the login, which carried the account (a fact,
+ * not proof that the keys are wrong). `satisfies Record<…>`
  * makes TypeScript (`npm run check`, through tsconfig.inpi-tests.json) refuse
  * a kind that is not classified here, and a kind that does not exist.
  */
 const MODEL = {
-	not_configured: { from: ['sign-in'], accountRefused: false },
-	keys_required: { from: ['sign-in'], accountRefused: false },
-	sign_in_not_started: { from: ['sign-in'], accountRefused: false },
-	unauthorized: { from: ['sign-in'], accountRefused: true },
-	session_refused: { from: ['api'], accountRefused: false },
-	refused_by_host: { from: ['sign-in', 'api'], accountRefused: false },
-	no_session: { from: ['api'], accountRefused: false },
-	no_identity: { from: ['api'], accountRefused: false },
-	identity_refused: { from: ['api'], accountRefused: false },
-	bad_input: { from: ['api'], accountRefused: false },
-	bad_request: { from: ['sign-in', 'api'], accountRefused: false },
-	forbidden: { from: ['sign-in', 'api'], accountRefused: false },
-	not_found: { from: ['sign-in', 'api'], accountRefused: false },
-	rate_limited: { from: ['sign-in', 'api'], accountRefused: false },
-	unavailable: { from: ['sign-in', 'api'], accountRefused: false },
-	server_error: { from: ['sign-in', 'api'], accountRefused: false },
-	unexpected_status: { from: ['sign-in', 'api'], accountRefused: false },
-	timeout: { from: ['sign-in', 'api'], accountRefused: false },
-	network: { from: ['sign-in', 'api'], accountRefused: false },
-	malformed: { from: ['sign-in', 'api'], accountRefused: false },
-	'synthetic-mark-missing': { from: ['api'], accountRefused: false },
-	'synthetic-mark-unknown': { from: ['api'], accountRefused: false },
-	'synthetic-mark-in-real-data': { from: ['api'], accountRefused: false },
-} as const satisfies Record<InpiExchangeFailureKind, { readonly from: readonly Client[]; readonly accountRefused: boolean }>;
+	not_configured: { from: ['sign-in'], loginAnswered401: false },
+	keys_required: { from: ['sign-in'], loginAnswered401: false },
+	sign_in_not_started: { from: ['sign-in'], loginAnswered401: false },
+	unauthorized: { from: ['sign-in'], loginAnswered401: true },
+	session_refused: { from: ['api'], loginAnswered401: false },
+	refused_by_host: { from: ['sign-in', 'api'], loginAnswered401: false },
+	no_session: { from: ['api'], loginAnswered401: false },
+	no_identity: { from: ['api'], loginAnswered401: false },
+	identity_refused: { from: ['api'], loginAnswered401: false },
+	bad_input: { from: ['api'], loginAnswered401: false },
+	bad_request: { from: ['sign-in', 'api'], loginAnswered401: false },
+	forbidden: { from: ['sign-in', 'api'], loginAnswered401: false },
+	not_found: { from: ['sign-in', 'api'], loginAnswered401: false },
+	rate_limited: { from: ['sign-in', 'api'], loginAnswered401: false },
+	unavailable: { from: ['sign-in', 'api'], loginAnswered401: false },
+	server_error: { from: ['sign-in', 'api'], loginAnswered401: false },
+	unexpected_status: { from: ['sign-in', 'api'], loginAnswered401: false },
+	timeout: { from: ['sign-in', 'api'], loginAnswered401: false },
+	network: { from: ['sign-in', 'api'], loginAnswered401: false },
+	malformed: { from: ['sign-in', 'api'], loginAnswered401: false },
+	'synthetic-mark-missing': { from: ['api'], loginAnswered401: false },
+	'synthetic-mark-unknown': { from: ['api'], loginAnswered401: false },
+	'synthetic-mark-in-real-data': { from: ['api'], loginAnswered401: false },
+} as const satisfies Record<InpiExchangeFailureKind, { readonly from: readonly Client[]; readonly loginAnswered401: boolean }>;
 
 type Answer = () => Response | Promise<Response>;
 
@@ -188,8 +189,8 @@ const allRuns = () => (built ??= buildRuns());
 const sentTheAccount = (r: Run) => r.requests.some((request) => request.body.includes(PASSWORD));
 
 describe('the three refusals of a 401: what happened, never what it means', () => {
-	it('says only of unauthorized that INPI refused the account: the model', () => {
-		expect(Object.entries(MODEL).filter(([, kind]) => kind.accountRefused).map(([kind]) => kind)).toEqual(['unauthorized']);
+	it('says only of unauthorized that the login was answered 401: the model', () => {
+		expect(Object.entries(MODEL).filter(([, kind]) => kind.loginAnswered401).map(([kind]) => kind)).toEqual(['unauthorized']);
 	});
 
 	it('reaches every kind of the model but two, so that no check below is empty', async () => {
