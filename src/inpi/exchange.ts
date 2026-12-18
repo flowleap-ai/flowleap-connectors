@@ -91,14 +91,32 @@ export function readRetryAfter(headers: Headers, now: number): InpiRetryAfter | 
 	return Number.isSafeInteger(seconds) ? seconds : 'unrepresentable';
 }
 
-/** The failure an HTTP status means, or null for a success (2xx). The message is fixed text; the status is in `status`. */
-export function failureOfStatus(response: Response, now: number): InpiExchangeFailure | null {
+/** What a 401 means at each step: the first call of the sign-in, the login, or an API call. */
+export type InpiRefusal = 'sign_in_not_started' | 'unauthorized' | 'session_refused';
+
+const REFUSAL_MESSAGES: Readonly<Record<InpiRefusal, string>> = {
+	sign_in_not_started: 'INPI gave no usable XSRF-TOKEN cookie: the sign-in did not start.',
+	unauthorized: 'INPI refused the account the login sent.',
+	session_refused: 'INPI no longer accepts the session.',
+};
+
+/** The failure of one refusal, with INPI's status. The message is fixed text: one per refusal. */
+export function refusalFailure(refusal: InpiRefusal, status: number): InpiExchangeFailure {
+	return { kind: refusal, status, message: REFUSAL_MESSAGES[refusal] };
+}
+
+/**
+ * The failure an HTTP status means, or null for a success (2xx). The message
+ * is fixed text; the status is in `status`. Each caller says what a 401 means
+ * at its step (`refusal`): there is no default.
+ */
+export function failureOfStatus(response: Response, now: number, refusal: InpiRefusal): InpiExchangeFailure | null {
 	const { status } = response;
 	if (status >= 200 && status < 300) return null;
 	const retryAfterSeconds = status === 429 || status === 503 ? readRetryAfter(response.headers, now) : undefined;
 	const withWait = retryAfterSeconds === undefined ? {} : { retryAfterSeconds };
 	if (status === 400) return { kind: 'bad_request', status, message: 'INPI refused the request.' };
-	if (status === 401) return { kind: 'unauthorized', status, message: 'INPI refused the sign-in or the session.' };
+	if (status === 401) return refusalFailure(refusal, status);
 	if (status === 403) return { kind: 'forbidden', status, message: 'INPI refused the access.' };
 	if (status === 404) return { kind: 'not_found', status, message: 'INPI has no such record.' };
 	if (status === 429) return { kind: 'rate_limited', status, message: 'INPI refused the call: too many calls.', ...withWait };

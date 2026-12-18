@@ -64,7 +64,7 @@ export function createInpiApiClient(host, session, identityProvider) {
         });
         if (!answer.ok)
             return answer;
-        const failure = failureOfStatus(answer.response, host.now());
+        const failure = failureOfStatus(answer.response, host.now(), 'session_refused');
         if (failure)
             return { ok: false, error: failure };
         return parse(answer.body, { expect: expectation });

@@ -1,0 +1,11 @@
+{
+	// The INPI tests hold type checks (expectTypeOf) that do nothing at run time;
+	// tsconfig.build.json leaves the tests out. This config checks src/inpi with
+	// its tests, so that `npm run typecheck` (and `npm run check`) runs them.
+	// It covers src/inpi only: other test files of the package hold type errors
+	// from before INPI, which this change does not fix.
+	"extends": "./tsconfig.json",
+	"compilerOptions": { "noEmit": true },
+	"include": ["src/inpi/**/*.ts"],
+	"exclude": ["node_modules", "dist"]
+}

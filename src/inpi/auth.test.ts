@@ -109,11 +109,51 @@ describe('the INPI authentication client', () => {
 		);
 		const session = createInpiSession();
 		const result = await createInpiAuthClient(host, session).signIn();
-		expect(result).toMatchObject({ ok: false, error: { kind: 'unauthorized' } });
+		expect(result).toMatchObject({ ok: false, error: { kind: 'sign_in_not_started', status: 401 } });
 		// Kept, the cookie would have led to the login, sent with it.
 		expect(fetch).toHaveBeenCalledTimes(1);
 		for (const [, init] of fetch.mock.calls) expect(JSON.stringify(headersOf(init as RequestInit))).not.toContain('elsewhere');
 		expect(session.hasSession()).toBe(false);
+	});
+
+	it('calls a first exchange without a usable XSRF-TOKEN sign_in_not_started, never unauthorized: the account was never sent', async () => {
+		// unauthorized means one thing: INPI refused the account the login sent.
+		for (const [label, answer, status] of [
+			['401 without a cookie', () => new Response('', { status: 401 }), 401],
+			['401 with an XSRF-TOKEN already ended', () => new Response('', { status: 401, headers: [['set-cookie', 'XSRF-TOKEN=xsrf-1; Max-Age=0; Path=/']] }), 401],
+			['401 with an XSRF-TOKEN of another host', () => new Response('', { status: 401, headers: [['set-cookie', 'XSRF-TOKEN=xsrf-1; Domain=example.test; Path=/']] }), 401],
+			['200 without a cookie', () => new Response('', { status: 200 }), 200],
+		] as const) {
+			const { host, fetch } = hostAnswering(answer, loginAnswer);
+			const session = createInpiSession();
+			expect(await createInpiAuthClient(host, session).signIn(), label).toMatchObject({ ok: false, error: { kind: 'sign_in_not_started', status } });
+			expect(fetch, label).toHaveBeenCalledTimes(1);
+			for (const [, init] of fetch.mock.calls) expect(JSON.stringify(init), label).not.toContain(PASSWORD);
+			expect(session.hasSession(), label).toBe(false);
+		}
+	});
+
+	it('keeps an XSRF-TOKEN whose Domain is inpi.fr, the parent of INPI’s host (RFC 6265 §5.3), and signs in with it', async () => {
+		for (const domain of ['.inpi.fr', 'inpi.fr', 'INPI.FR', 'api-gateway.inpi.fr']) {
+			const { host, fetch } = hostAnswering(() => new Response('', { status: 401, headers: [['set-cookie', `XSRF-TOKEN=xsrf-p; Domain=${domain}; Path=/`]] }), loginAnswer);
+			const session = createInpiSession();
+			expect(await createInpiAuthClient(host, session).signIn(), domain).toEqual({ ok: true, data: { signedIn: true } });
+			expect(fetch, domain).toHaveBeenCalledTimes(2);
+			const [loginUrl, loginInit] = fetch.mock.calls[1]!;
+			expect(String(loginUrl), domain).toBe(LOGIN);
+			expect(headersOf(loginInit as RequestInit)['x-xsrf-token'], domain).toBe('xsrf-p');
+			expect(headersOf(loginInit as RequestInit)['cookie'], domain).toBe('XSRF-TOKEN=xsrf-p');
+		}
+	});
+
+	it('refuses a Domain that is neither INPI’s host nor inpi.fr: one exchange, the cookie never sent', async () => {
+		for (const domain of ['other.inpi.fr', 'fr', '.fr', 'evil-inpi.fr', 'inpi.fr.example.test', 'example.test', 'gateway.inpi.fr']) {
+			const { host, fetch } = hostAnswering(() => new Response('', { status: 401, headers: [['set-cookie', `XSRF-TOKEN=xsrf-x; Domain=${domain}; Path=/`]] }), loginAnswer);
+			const session = createInpiSession();
+			expect(await createInpiAuthClient(host, session).signIn(), domain).toMatchObject({ ok: false, error: { kind: 'sign_in_not_started', status: 401 } });
+			expect(fetch, domain).toHaveBeenCalledTimes(1);
+			for (const [, init] of fetch.mock.calls) expect(JSON.stringify(headersOf(init as RequestInit)), domain).not.toContain('xsrf-x');
+		}
 	});
 
 	it('gives a timeout of the first exchange as data: one exchange, no session', async () => {
@@ -159,11 +199,29 @@ describe('the INPI authentication client', () => {
 		expect(session.hasSession()).toBe(false);
 	});
 
+	it('starts each sign-in from nothing: a refused or failed sign-in leaves no session, neither the old one nor a cookie of the refusal', async () => {
+		const refusedWithCookie: Answer = () => new Response('', { status: 401, headers: [['set-cookie', 'access_token=access-refused; Path=/']] });
+		for (const [label, answers] of [
+			['the login answers 401, with a cookie', [xsrfAnswer, refusedWithCookie]],
+			['the first call answers 429', [() => new Response('', { status: 429 })]],
+			['the first call gives no XSRF-TOKEN', [() => new Response('', { status: 401 })]],
+		] as Array<[string, Answer[]]>) {
+			const session = createInpiSession();
+			expect(await createInpiAuthClient(hostAnswering(xsrfAnswer, loginAnswer).host, session).signIn(), label).toMatchObject({ ok: true });
+			expect(session.hasSession(), label).toBe(true);
+			const { host } = hostAnswering(...answers);
+			expect((await createInpiAuthClient(host, session).signIn()).ok, label).toBe(false);
+			expect(session.hasSession(), label).toBe(false);
+		}
+	});
+
 	it('gives a refused login as data, with no third exchange and no session', async () => {
 		const { host, fetch } = hostAnswering(xsrfAnswer, () => new Response('{"detail":"Bad credentials"}', { status: 401 }));
 		const session = createInpiSession();
 		expect(await createInpiAuthClient(host, session).signIn()).toMatchObject({ ok: false, error: { kind: 'unauthorized', status: 401 } });
+		// The account was sent: the second exchange is the login.
 		expect(fetch).toHaveBeenCalledTimes(2);
+		expect(String(fetch.mock.calls[1]![0])).toBe(LOGIN);
 		expect(session.hasSession()).toBe(false);
 	});
 

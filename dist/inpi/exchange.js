@@ -82,8 +82,21 @@ export function readRetryAfter(headers, now) {
     const seconds = Math.max(0, Math.ceil((at - now) / 1000));
     return Number.isSafeInteger(seconds) ? seconds : 'unrepresentable';
 }
-/** The failure an HTTP status means, or null for a success (2xx). The message is fixed text; the status is in `status`. */
-export function failureOfStatus(response, now) {
+const REFUSAL_MESSAGES = {
+    sign_in_not_started: 'INPI gave no usable XSRF-TOKEN cookie: the sign-in did not start.',
+    unauthorized: 'INPI refused the account the login sent.',
+    session_refused: 'INPI no longer accepts the session.',
+};
+/** The failure of one refusal, with INPI's status. The message is fixed text: one per refusal. */
+export function refusalFailure(refusal, status) {
+    return { kind: refusal, status, message: REFUSAL_MESSAGES[refusal] };
+}
+/**
+ * The failure an HTTP status means, or null for a success (2xx). The message
+ * is fixed text; the status is in `status`. Each caller says what a 401 means
+ * at its step (`refusal`): there is no default.
+ */
+export function failureOfStatus(response, now, refusal) {
     const { status } = response;
     if (status >= 200 && status < 300)
         return null;
@@ -92,7 +105,7 @@ export function failureOfStatus(response, now) {
     if (status === 400)
         return { kind: 'bad_request', status, message: 'INPI refused the request.' };
     if (status === 401)
-        return { kind: 'unauthorized', status, message: 'INPI refused the sign-in or the session.' };
+        return refusalFailure(refusal, status);
     if (status === 403)
         return { kind: 'forbidden', status, message: 'INPI refused the access.' };
     if (status === 404)

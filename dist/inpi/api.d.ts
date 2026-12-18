@@ -7,6 +7,12 @@
  * The identity also says what the answer must be: a `SyntheticIdentity`
  * expects records of the INPI double, with the synthetic mark; a
  * `ValidatedIdentity` expects real records, without it.
+ *
+ * The base URL is fixed to `https://api-gateway.inpi.fr`, whatever the
+ * identity. A host that must reach the INPI double rewrites the URL in
+ * `host.fetch`; only that `fetch`, isolated from the network, keeps a
+ * synthetic request from reaching production. This client cannot see where a
+ * request goes: the synthetic mark refuses a real answer, not the request.
  */
 import type { ConnectorHost } from '../host.js';
 import { type InpiIdentity } from './identity.js';

@@ -1,8 +1,9 @@
 /**
  * The INPI session: the cookie jar of one client instance (ADR 0043
  * decision 4). It is bound to the one INPI host: it takes cookies only from
- * an answer of that host, refuses a cookie whose `Domain` is another host,
- * and gives cookies only to a request to that host. No cookie is logged,
+ * an answer of that host, keeps a cookie only when its `Domain` is that host
+ * or its parent `inpi.fr` (RFC 6265 §5.3), and gives cookies only to a
+ * request to that host, whatever the `Domain`. No cookie is logged,
  * returned or stored by this package, and a caller cannot read one.
  */
 
@@ -13,9 +14,16 @@ function isInpiUrl(url: URL): boolean {
 	return url.protocol === 'https:' && url.hostname === INPI_HOST;
 }
 
+/**
+ * The `Domain` values INPI's host may set: itself, or its parent (RFC 6265
+ * §5.3). Never another host, nor a public suffix. Which one INPI really sets
+ * is an assumption, to check with a real account.
+ */
+const INPI_COOKIE_DOMAINS: ReadonlySet<string> = new Set([INPI_HOST, 'inpi.fr']);
+
 function domainMatches(domain: string): boolean {
 	const bare = domain.trim().replace(/^\./, '').toLowerCase();
-	return bare === INPI_HOST;
+	return INPI_COOKIE_DOMAINS.has(bare);
 }
 
 /**

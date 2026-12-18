@@ -27,8 +27,16 @@ export type InpiAnswer = {
  * dropped or shortened. Only an absent header gives undefined.
  */
 export declare function readRetryAfter(headers: Headers, now: number): InpiRetryAfter | undefined;
-/** The failure an HTTP status means, or null for a success (2xx). The message is fixed text; the status is in `status`. */
-export declare function failureOfStatus(response: Response, now: number): InpiExchangeFailure | null;
+/** What a 401 means at each step: the first call of the sign-in, the login, or an API call. */
+export type InpiRefusal = 'sign_in_not_started' | 'unauthorized' | 'session_refused';
+/** The failure of one refusal, with INPI's status. The message is fixed text: one per refusal. */
+export declare function refusalFailure(refusal: InpiRefusal, status: number): InpiExchangeFailure;
+/**
+ * The failure an HTTP status means, or null for a success (2xx). The message
+ * is fixed text; the status is in `status`. Each caller says what a 401 means
+ * at its step (`refusal`): there is no default.
+ */
+export declare function failureOfStatus(response: Response, now: number, refusal: InpiRefusal): InpiExchangeFailure | null;
 /** Send one request and read its body: one call of `host.fetch`, never more. */
 export declare function exchange(host: ConnectorHost, request: InpiRequest, timeoutMs?: number): Promise<InpiAnswer>;
 //# sourceMappingURL=exchange.d.ts.map

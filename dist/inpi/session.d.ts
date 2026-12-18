@@ -1,8 +1,9 @@
 /**
  * The INPI session: the cookie jar of one client instance (ADR 0043
  * decision 4). It is bound to the one INPI host: it takes cookies only from
- * an answer of that host, refuses a cookie whose `Domain` is another host,
- * and gives cookies only to a request to that host. No cookie is logged,
+ * an answer of that host, keeps a cookie only when its `Domain` is that host
+ * or its parent `inpi.fr` (RFC 6265 §5.3), and gives cookies only to a
+ * request to that host, whatever the `Domain`. No cookie is logged,
  * returned or stored by this package, and a caller cannot read one.
  */
 /** The INPI host of the sign-in and of the API (source 1, §3.6 to §4). */

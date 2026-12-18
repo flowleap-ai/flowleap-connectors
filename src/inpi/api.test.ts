@@ -93,6 +93,15 @@ describe('the INPI API client: what it sends', () => {
 		expect(headersOf(init as RequestInit)['content-type']).toBe('application/json');
 		expect(JSON.parse(String((init as RequestInit).body))).toEqual({ collections: ['FR'], query: '[TIT=vanne]', position: 0, size: 20 });
 	});
+
+	it('addresses api-gateway.inpi.fr with a synthetic identity too: routing to the double is the host’s, and the mark refuses only the answer', async () => {
+		// A host that does not route to the double lets the request leave; the package then refuses the real answer.
+		const { host, fetch } = apiHost(() => new Response(fixture('FR_UNMARKED.xml'), { status: 200 }));
+		const result = await createInpiApiClient(host, await signedInSession(), () => SYNTHETIC).getRecord('FR9990042');
+		expect(fetch).toHaveBeenCalledTimes(1);
+		expect(new URL(String(fetch.mock.calls[0]![0])).origin).toBe('https://api-gateway.inpi.fr');
+		expect(result).toMatchObject({ ok: false, error: { kind: 'synthetic-mark-missing' } });
+	});
 });
 
 describe('the INPI API client: what it never sends', () => {
@@ -176,11 +185,26 @@ describe('the INPI API client: what it never sends', () => {
 });
 
 describe('the INPI API client: each answer is data, after exactly one exchange', () => {
+	it('after session_refused, neither retries nor signs in, and keeps the session: the host decides', async () => {
+		const session = await signedInSession();
+		const { host, fetch } = apiHost(() => new Response('', { status: 401 }));
+		const client = createInpiApiClient(host, session, () => SYNTHETIC);
+		expect(await client.getRecord('FR9990042')).toMatchObject({ ok: false, error: { kind: 'session_refused', status: 401 } });
+		// One exchange, to the API: no retry, no sign-in.
+		expect(fetch).toHaveBeenCalledTimes(1);
+		expect(String(fetch.mock.calls[0]![0])).toBe(`${NOTICE}/FR9990042`);
+		// The session is not cleared: the next call sends the same cookies, until the host signs in again or clears it.
+		expect(session.hasSession()).toBe(true);
+		await client.getRecord('FR9990042');
+		expect(fetch).toHaveBeenCalledTimes(2);
+		expect(headersOf(fetch.mock.calls[1]![1] as RequestInit)['cookie']).toBe('XSRF-TOKEN=xsrf-1; access_token=access-1; session_token=refresh-1');
+	});
+
 	it('maps each status to its result, with INPI’s Retry-After', async () => {
 		const session = await signedInSession();
 		const cases: Array<[Response, Record<string, unknown>]> = [
 			[new Response('', { status: 400 }), { kind: 'bad_request', status: 400 }],
-			[new Response('', { status: 401 }), { kind: 'unauthorized', status: 401 }],
+			[new Response('', { status: 401 }), { kind: 'session_refused', status: 401 }],
 			[new Response('', { status: 403 }), { kind: 'forbidden', status: 403 }],
 			[new Response('', { status: 404 }), { kind: 'not_found', status: 404 }],
 			[new Response('', { status: 429, headers: { 'retry-after': '120' } }), { kind: 'rate_limited', status: 429, retryAfterSeconds: 120 }],

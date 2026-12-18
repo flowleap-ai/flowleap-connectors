@@ -99,8 +99,27 @@ export type InpiExchangeFailureKind =
 	| 'identity_refused'
 	/** The input cannot be sent (a number, a position, a size). No request was sent. */
 	| 'bad_input'
-	| 'bad_request'
+	/**
+	 * The sign-in did not start: INPI's first answer (a 401 or a 2xx) gave no
+	 * usable `XSRF-TOKEN`, so the login was never sent and the account never
+	 * left. Never a refusal of the account. `status` is INPI's, for diagnosis.
+	 */
+	| 'sign_in_not_started'
+	/**
+	 * INPI answered 401 to the login, which carried the account. This is what
+	 * INPI did, not a diagnosis: the keys may be wrong, or INPI may require an
+	 * identity that the sign-in does not send (ADR 0043 decision 14). The
+	 * package cannot tell them apart (it never returns INPI's answer), so this
+	 * kind alone is not proof that the keys are wrong: the host decides.
+	 */
 	| 'unauthorized'
+	/**
+	 * INPI answered 401 to an API call (`getRecord`, `search`): it no longer
+	 * accepts the session. It says nothing of the account, which this call
+	 * never sends.
+	 */
+	| 'session_refused'
+	| 'bad_request'
 	| 'forbidden'
 	| 'not_found'
 	| 'rate_limited'
@@ -111,11 +130,15 @@ export type InpiExchangeFailureKind =
 	| 'network'
 	| InpiParseFailureKind;
 
+/**
+ * A failure of an exchange. Decide on `kind`, never on `status`: the same 401
+ * is `sign_in_not_started`, `unauthorized` or `session_refused`, by where it came.
+ */
 export interface InpiExchangeFailure {
 	readonly kind: InpiExchangeFailureKind;
 	/** Fixed text of this package: never a key, a cookie or an answer of INPI. */
 	readonly message: string;
-	/** The HTTP status of INPI's answer, when there was one. */
+	/** The HTTP status of INPI's answer, when there was one: for diagnosis, not for deciding. */
 	readonly status?: number;
 	/** For a 429 or a 503: absent when INPI sent no `Retry-After`; else the seconds to wait, or `'unrepresentable'`. */
 	readonly retryAfterSeconds?: InpiRetryAfter;

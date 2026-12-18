@@ -10,7 +10,7 @@ import { createFakeHost } from '../__tests__/fake-host.js';
 const LOOK_ALIKE = 'api-gateway.inpi.fr.example.test';
 vi.mock('./session.js', async (importOriginal) => ({ ...(await importOriginal<typeof import('./session.js')>()), INPI_HOST: LOOK_ALIKE }));
 
-const { absorbSessionCookies, createInpiSession } = await import('./session.js');
+const { absorbSessionCookies, createInpiSession, sessionCookieHeader } = await import('./session.js');
 const { createInpiApiClient, INPI_PATENTS_API } = await import('./api.js');
 const { createSyntheticIdentity } = await import('./identity.js');
 
@@ -48,5 +48,20 @@ describe('the INPI cookies never leave for another host', () => {
 			for (const secret of SECRETS) expect(sent, `a request to ${new URL(String(input)).hostname}`).not.toContain(secret);
 		}
 		for (const result of results) expect(result).toMatchObject({ ok: false, error: { kind: 'no_session' } });
+	});
+
+	it('sends a cookie whose Domain is inpi.fr only to api-gateway.inpi.fr: never to inpi.fr, another of its hosts, or a look-alike', () => {
+		const session = createInpiSession();
+		absorbSessionCookies(
+			session,
+			'https://api-gateway.inpi.fr/services/uaa/api/authenticate',
+			new Response('', { status: 401, headers: [['set-cookie', 'XSRF-TOKEN=xsrf-1; Domain=.inpi.fr; Path=/']] }),
+			Date.now(),
+		);
+		const pairs = [['XSRF-TOKEN', 'XSRF-TOKEN']] as const;
+		expect(sessionCookieHeader(session, 'https://api-gateway.inpi.fr/auth/login', pairs, Date.now())).toBe('XSRF-TOKEN=xsrf-1');
+		for (const url of ['https://inpi.fr/', 'https://www.inpi.fr/', 'https://data.inpi.fr/', `https://${LOOK_ALIKE}/`, 'http://api-gateway.inpi.fr/auth/login']) {
+			expect(sessionCookieHeader(session, url, pairs, Date.now()), url).toBeUndefined();
+		}
 	});
 });
