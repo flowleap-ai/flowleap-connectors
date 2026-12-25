@@ -49,7 +49,8 @@ that is not valid stops with exit 2 and the reason, and no call is sent;
 
 The keys: `EPO_CLIENT_ID`, `EPO_CLIENT_SECRET`, `USPTO_ODP_API_KEY`,
 `SEMANTIC_SCHOLAR_API_KEY`, `MISTRAL_API_KEY`, `DPMA_CONNECT_PLUS_USERNAME`,
-`DPMA_CONNECT_PLUS_PASSWORD`. `keys` never prints a value.
+`DPMA_CONNECT_PLUS_PASSWORD`, `INPI_USERNAME`, `INPI_PASSWORD`. `keys` never
+prints a value.
 
 Open: the type check covers the build files only. Ten type errors in test files
 came with the split (they are also in the backend); `tsc -p tsconfig.json --noEmit`
@@ -60,7 +61,7 @@ import { createConnectors, type ConnectorHost } from '@flowleap/connectors';
 
 const host: ConnectorHost = {
   fetch: (input, init) => fetch(input, init),
-  async credentials(provider) { /* 'epoOps' | 'usptoOdp' | 'semanticScholar' | 'mistral' | 'dpma' */ },
+  async credentials(provider) { /* 'epoOps' | 'usptoOdp' | 'semanticScholar' | 'mistral' | 'dpma' | 'inpi' */ },
   cache: { get, set },          // optional
   logger: console,
   now: () => Date.now(),
@@ -71,8 +72,12 @@ const biblio = await ops.getBiblio('EP1234567A2');
 ```
 
 `src/host.ts` documents every capability. The package reads no environment and
-holds no process-wide state: the OPS token cache, the OPS throttle buckets and
-the ODP request spacing live on the instance `createConnectors` returns.
+holds no shared process-wide state: the OPS token cache, the OPS throttle buckets and
+the ODP request spacing live on the instance `createConnectors` returns. The
+INPI subpath keeps two private in-memory registries in its modules, keyed by
+object: a `WeakMap` of each session's cookies and a `WeakSet` of the synthetic
+identities it made. They share nothing between sessions, persist nothing, and no
+export reaches them.
 
 ## DPMAconnectPlus (`src/dpma/`)
 
@@ -118,6 +123,145 @@ calls the client for those. The backend host answers `missing` for `dpma`:
 FlowLeap has no contract on 2026-11-16. The wire shapes come from the
 official XSD and from recorded answers of a public Go client; see
 `src/dpma/__fixtures__/README.md`.
+
+## INPI (`src/inpi/`, subpath `@flowleap/connectors/inpi`)
+
+The client of INPI's API PI (Brevets), on the host's `inpi` credential (the
+user name and password of a firm's DATA INPI account). The decision is ADR 0043
+of `flowleap-firm`. The subpath loads neither the OCR nor pdfium.
+
+- `createInpiSession()`: the cookie jar of one client instance. It takes
+  cookies only from answers of `api-gateway.inpi.fr`, keeps a cookie only when
+  its `Domain` is that host or its parent `inpi.fr` (RFC 6265 §5.3; another
+  host, a sibling such as `other.inpi.fr` or a public suffix is refused),
+  replaces each cookie by a later one in order, and gives cookies only to
+  requests to `https://api-gateway.inpi.fr`, whatever their `Domain`: never to
+  `inpi.fr` or another of its hosts. A session shows only
+  `hasSession()` and `clear()`: its cookies live outside the object, and no
+  export, method, serialization or inspection gives one. No cookie is logged,
+  returned or stored by the package. A session is never shared between
+  processes.
+- `createInpiAuthClient(host, session).signIn()`: the two documented calls,
+  `GET …/services/uaa/api/authenticate` (the `XSRF-TOKEN` cookie), then
+  `POST …/auth/login` (`access_token`, `refresh_token`). It takes no identity
+  and never sends `x-forwarded-for`. **The first call may answer 401**: the
+  client expects 401 (or a 2xx) with the `XSRF-TOKEN` cookie, and only then
+  sends the login. A 401 or a 2xx without a usable `XSRF-TOKEN` (none, one
+  already ended, or one of another `Domain`) ends the sign-in as
+  `sign_in_not_started`, with that status: the account was never sent. Any
+  other answer (429, 5xx, 3xx, …) ends it with its error; neither sends the
+  login. A 401 to the login ends it as `unauthorized`.
+  That the first call answers 401, and the `Domain` INPI gives its cookie, are
+  assumptions, to check with a real account. A 401 ends the operation it
+  answered, with no retry and no new sign-in. After a 401 to the login
+  (`unauthorized`), the session is empty: a sign-in starts from nothing and
+  keeps no cookie of a refused login. After a 401 to an API call
+  (`session_refused`), the session is **not** cleared: `hasSession()` stays
+  true, and the next call sends the same cookies, until the host signs in
+  again or calls `clear()`. A cookie is sent until its `Max-Age` (which wins)
+  or its `Expires` ends, never after.
+- `createInpiApiClient(host, session, identityProvider)`: `getRecord(number)`
+  (`GET …/brevets/notice/pubnum/{number}`) and `search(input)`
+  (`POST …/brevets/search`; `position` and `size` from 0 to 500). It asks the
+  provider before each request; with no identity, or one it refuses, nothing
+  is sent. The caller owns the value; the client only puts it in
+  `x-forwarded-for`. A `SyntheticIdentity` (`createSyntheticIdentity`) exists
+  only for the INPI double in development and test, with an address of a range
+  reserved for documentation; the client refuses at run time a synthetic
+  identity that this function did not make (a look-alike or a copy), and the
+  identity is frozen. There is no way to make a `ValidatedIdentity`, and the
+  client refuses every one at run time, so production calls fail closed. The
+  production client also refuses the ranges reserved for documentation.
+- `parseInpiRecord` and `parseInpiSearch`, with `expect: 'synthetic' | 'real'`
+  (the API client sets it from its identity). The synthetic mark
+  `flowleap-synthetic="inpi-double"` on a record or a hit is checked exactly;
+  the check fails closed (`synthetic-mark-missing`, `synthetic-mark-unknown`,
+  `synthetic-mark-in-real-data`), and a search with one refused hit returns no
+  hit. The search answer's shape is the one the INPI double serves, FlowLeap's
+  choice: INPI's guide does not show it.
+
+Each call answers `{ ok, data }` or `{ ok: false, error: { kind, message } }`.
+A message is fixed text of the package: never a key, a cookie or an answer of
+INPI. A 429 or a 503 carries `retryAfterSeconds`, as in the rest of the package:
+absent when INPI sent no `Retry-After`; a number of seconds (from seconds or from
+an HTTP-date in any of its three forms: IMF-fixdate, RFC 850, asctime); or
+`'unrepresentable'` when INPI sent a `Retry-After` that cannot be read or is too
+large to represent, so that the pause is never dropped or shortened. The package reads no environment. Every fixture
+in `src/inpi/__fixtures__/` is synthetic and says so in its first lines.
+
+**A 401 is one of three kinds, by where it came. Decide on `kind`, never on
+`status`** (the `status` is kept for diagnosis):
+
+| `kind` | Given by | What happened |
+|---|---|---|
+| `sign_in_not_started` | `signIn()`, the first `GET` | INPI's first answer gave no usable `XSRF-TOKEN`. The login was never sent: the account never left. |
+| `unauthorized` | `signIn()`, the login `POST` only | The login carried the account, and INPI answered 401. |
+| `session_refused` | `getRecord`, `search` | INPI no longer accepts the session. The account is not sent by these calls, and this says nothing of it. |
+
+The package reports what happened; the host decides what it means.
+**`unauthorized` is not proof that the keys are wrong**: INPI may require an
+identity that the sign-in does not send (ADR 0043 decision 14), and the
+package cannot tell the two apart, because it never returns INPI's answer. A
+missing identity must not, by itself, mark the keys refused. Neither
+`sign_in_not_started` nor `session_refused` is ever a refusal of the keys. A
+host that maps the kinds should use a `Record<InpiExchangeFailureKind, …>`,
+so that TypeScript refuses a kind it does not handle.
+
+### The contract of `ConnectorHost.fetch` for INPI
+
+- **One call of `host.fetch` is exactly one HTTP exchange.** The host sends the
+  request once. It does not retry, and does not follow redirects (the clients
+  ask `redirect: 'manual'`; a 3xx comes back as `unexpected_status`).
+- **The INPI clients never retry and never sleep.** A sign-in makes at most two
+  exchanges, a read or a search exactly one. A 401, a 429, a 5xx, a timeout or
+  a network error comes back as data after that one exchange; the host (the
+  gateway of the app) decides every retry and every pause.
+- **The host may refuse an exchange before any byte leaves**, by throwing
+  `InpiHostRefusal` from `fetch` (no budget, a pause, a lost lease). The client
+  then answers `refused_by_host`, and nothing was sent.
+- **The host routes every request.** Both clients always address
+  `https://api-gateway.inpi.fr`, the sign-in included; the base URL is fixed.
+  A host that must reach the INPI double rewrites the URL in `host.fetch`, as
+  for the DPMA client.
+- **TLS is always checked.** The host never turns off certificate checks.
+- **Each exchange has its own time limit** (`INPI_EXCHANGE_TIMEOUT_MS`, 30
+  seconds, the body included), and follows the caller's abort signal
+  (`host.signal()`).
+
+### Reaching the INPI double: what the package checks, and what `host.fetch` must do
+
+The package cannot see where `host.fetch` sends a request. It checks identities
+and answers; it does not choose the network. `endpoint: 'double'` in
+`createSyntheticIdentity` is the caller's statement, not a route: it redirects
+nothing.
+
+What the package guarantees, in its own code:
+
+- A `SyntheticIdentity` is made only by `createSyntheticIdentity`, only with
+  `endpoint: 'double'`, a `runKind` of `development` or `test`, and an address
+  of a range reserved for documentation; the API client refuses any other
+  synthetic identity (a look-alike or a copy) before sending.
+- Every `ValidatedIdentity` is refused before sending, so no production call
+  leaves in C1.
+- With a synthetic identity, an answer without the synthetic mark is refused
+  (`synthetic-mark-missing`): a real record is never returned as synthetic.
+  This acts on the **answer**, after the exchange: it does not stop the
+  request.
+- The package puts cookies only on requests it addresses to
+  `https://api-gateway.inpi.fr`. Where such a request really goes (the double,
+  once the host rewrites the URL) is `host.fetch`'s.
+
+What only the host's `fetch` can guarantee, and the package does not:
+
+- **That a synthetic request never reaches the production API.** In
+  development and test, the host's `fetch` must send every INPI request, the
+  sign-in included, to the double, and must be unable to reach
+  `api-gateway.inpi.fr` (a network-isolated `fetch`). This is the only guard
+  that keeps the request itself, with its `x-forwarded-for` and its cookies,
+  away from production. If the host sends a synthetic request to the real
+  INPI, it leaves: the package does not and cannot stop it.
+- That the account it gives as the `inpi` credential in development and test
+  is the double's, not a firm's.
 
 ## The office tools (ADR 0019 C2a)
 

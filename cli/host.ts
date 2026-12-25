@@ -14,6 +14,7 @@ export const KEY_VARIABLES: Readonly<Record<ConnectorProvider, readonly string[]
 	semanticScholar: ['SEMANTIC_SCHOLAR_API_KEY'],
 	mistral: ['MISTRAL_API_KEY'],
 	dpma: ['DPMA_CONNECT_PLUS_USERNAME', 'DPMA_CONNECT_PLUS_PASSWORD'],
+	inpi: ['INPI_USERNAME', 'INPI_PASSWORD'],
 };
 
 function value(env: Env, name: string): string | undefined {
@@ -35,6 +36,7 @@ function fromEnv<P extends ConnectorProvider>(env: Env, provider: P): ConnectorC
 		semanticScholar: () => ({ apiKey: first }),
 		mistral: () => ({ apiKey: first }),
 		dpma: () => ({ username: first, password: second }),
+		inpi: () => ({ username: first, password: second }),
 	};
 	return byProvider[provider]() as ConnectorCredentialMap[P];
 }

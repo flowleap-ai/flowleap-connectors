@@ -1,0 +1,1 @@
+{"version":3,"file":"record.d.ts","sourceRoot":"","sources":["../../src/inpi/record.ts"],"names":[],"mappings":"AAQA,OAAO,EAA2C,KAAK,eAAe,EAAE,MAAM,WAAW,CAAC;AAC1F,OAAO,KAAK,EAAiB,eAAe,EAAE,UAAU,EAAE,MAAM,YAAY,CAAC;AAkD7E;;GAEG;AACH,wBAAsB,eAAe,CAAC,GAAG,EAAE,MAAM,EAAE,OAAO,EAAE;IAAE,MAAM,EAAE,eAAe,CAAA;CAAE,GAAG,OAAO,CAAC,eAAe,CAAC,UAAU,CAAC,CAAC,CAwC7H"}

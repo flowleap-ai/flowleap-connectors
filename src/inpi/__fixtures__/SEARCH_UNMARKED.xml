@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SYNTHETIC search answer for the tests of @flowleap/connectors/inpi (ADR 0043 decision 10).
+     Not INPI data: every number and date is invented. INPI's guide does not show the search
+     answer; this shape follows a third party's observation (inpi-patent-harvester, MIT) and is
+     FlowLeap's choice for the INPI double, not an INPI contract. NO hit has a mark, on purpose: it tests the reading of real data. -->
+<response>
+  <count>2</count>
+  <results>
+    <result documentId="FR9990042">
+      <field name="PUBN"><value>FR9990042</value></field>
+      <field name="DEPD"><value>20230905</value></field>
+      <field name="TIT"><value>VANNE SYNTHETIQUE A DOUBLE SIEGE</value></field>
+    </result>
+    <result documentId="FR9990043">
+      <field name="PUBN"><value>FR9990043</value></field>
+      <field name="DEPD"><value>20240110</value></field>
+      <field name="CPC"><value>F16K 1/00</value><value>F16K 5/00</value></field>
+    </result>
+  </results>
+</response>
